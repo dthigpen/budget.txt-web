@@ -1,13 +1,19 @@
-import { createElement, render } from "preact";
-import App from "./App.jsx";
-import "./styles.css";
+import { render } from "preact";
+import App from "./ui/App.jsx";
+import "./ui/styles.css";
+import { boot } from "./store.js";
 
-render(createElement(App), document.getElementById("app"));
+boot();
+render(<App />, document.getElementById("app"));
 
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("/sw.js").catch((error) => {
-      console.warn("Could not install the service worker:", error);
-    });
+    navigator.serviceWorker
+      .register(`${import.meta.env.BASE_URL}sw.js`, {
+        scope: import.meta.env.BASE_URL,
+      })
+      .catch((error) => {
+        console.warn("Offline app shell could not be installed:", error);
+      });
   });
 }

@@ -1,38 +1,22 @@
 import js from "@eslint/js";
-import pluginReact from "eslint-plugin-react";
 import globals from "globals";
+import react from "eslint-plugin-react";
 
 export default [
-  {
-    ignores: ["dist/**", "node_modules/**"],
-  },
+  { ignores: ["dist/**", "node_modules/**", ".tmp/**"] },
   js.configs.recommended,
   {
     files: ["**/*.{js,jsx}"],
     languageOptions: {
-      ecmaVersion: 2022,
+      ecmaVersion: "latest",
       sourceType: "module",
-      parserOptions: {
-        ecmaFeatures: {
-          jsx: true,
-        },
-      },
-      globals: {
-        ...globals.browser,
-        ...globals.node,
-      },
-    },
-    plugins: {
-      react: pluginReact,
-    },
-    settings: {
-      react: {
-        pragma: "h",
-        version: "18.0",
-      },
+      parserOptions: { ecmaFeatures: { jsx: true } },
+      globals: { ...globals.browser, ...globals.node },
     },
     rules: {
-      "react/react-in-jsx-scope": "off",
+      "no-unused-vars": ["error", { argsIgnorePattern: "^_" }],
+      "react/jsx-uses-vars": "error",
     },
+    plugins: { react },
   },
 ];
