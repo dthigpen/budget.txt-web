@@ -149,66 +149,94 @@ export function EnvelopeDetail({ payload }) {
             />
           </p>
           <p class="muted">
-            {envelope.otherCurrencies.length > 0
-              ? `Also holds ${envelope.otherCurrencies
-                  .map(
-                    (entry) =>
-                      `${entry.minor / 10 ** entry.precision} ${entry.currency}`,
-                  )
-                  .join(", ")} (tracked separately)`
-              : "Carried over month to month until it moves"}
+            {envelope.incomplete
+              ? "Carries over until it is moved or spent; may be affected by a record this app does not understand"
+              : "Carries over until it is moved or spent"}
           </p>
         </div>
 
         <div class="detail-panel">
-          <span class="eyebrow">{monthLabel(selectedMonth)}</span>
+          <span class="eyebrow">
+            {envelope.accumulates ? "Fund" : monthLabel(selectedMonth)}
+          </span>
           {budget !== null ? (
             <>
               <p class="detail-amount">
                 <Money
-                  minor={spent}
+                  minor={envelope.accumulates ? envelope.available : spent}
                   precision={model.precision}
                   currency={model.fileCurrency}
                 />
               </p>
               <Progress
-                value={spent}
+                value={envelope.accumulates ? envelope.available : spent}
                 max={budget}
                 tone={toneFor(envelope.name)}
-                label={`${displayName(envelope.name)} budget used`}
+                variant={envelope.accumulates ? "funding" : "spending"}
+                label={
+                  envelope.accumulates
+                    ? `${displayName(envelope.name)} funded against its budget`
+                    : `${displayName(envelope.name)} budget used`
+                }
               />
               <p class="muted">
-                of{" "}
-                <Money
-                  minor={budget}
-                  precision={model.precision}
-                  currency={model.fileCurrency}
-                />{" "}
-                target ·{" "}
-                {remaining !== null && remaining < 0 ? (
+                {envelope.accumulates ? (
                   <>
+                    Budget{" "}
                     <Money
-                      minor={-remaining}
+                      minor={budget}
                       precision={model.precision}
                       currency={model.fileCurrency}
                     />{" "}
-                    over
+                    ·{" "}
+                    {envelope.available >= budget ? (
+                      "fully funded"
+                    ) : (
+                      <>
+                        <Money
+                          minor={budget - envelope.available}
+                          precision={model.precision}
+                          currency={model.fileCurrency}
+                        />{" "}
+                        to go
+                      </>
+                    )}
                   </>
                 ) : (
                   <>
+                    Budget{" "}
                     <Money
-                      minor={remaining ?? 0}
+                      minor={budget}
                       precision={model.precision}
                       currency={model.fileCurrency}
                     />{" "}
-                    left
+                    ·{" "}
+                    {remaining !== null && remaining < 0 ? (
+                      <>
+                        <Money
+                          minor={-remaining}
+                          precision={model.precision}
+                          currency={model.fileCurrency}
+                        />{" "}
+                        over
+                      </>
+                    ) : (
+                      <>
+                        <Money
+                          minor={remaining ?? 0}
+                          precision={model.precision}
+                          currency={model.fileCurrency}
+                        />{" "}
+                        unspent in {monthLabel(selectedMonth)}
+                      </>
+                    )}
                   </>
                 )}
               </p>
             </>
           ) : (
             <p class="muted">
-              No budget target. Spending in this month:{" "}
+              No budget set. Spending in {monthLabel(selectedMonth)}:{" "}
               <Money
                 minor={spent}
                 precision={model.precision}
@@ -277,7 +305,24 @@ export function EnvelopeDetail({ payload }) {
         </div>
 
         <div class="detail-panel">
-          <span class="eyebrow">Definitions</span>
+          <span class="eyebrow">
+            {envelope.names.length > 1
+              ? "Names and definitions"
+              : "Definitions"}
+          </span>
+          {envelope.names.length > 1 ? (
+            <ul class="definition-list name-history">
+              {envelope.names.map((era) => (
+                <li key={`${era.name}-${era.from}`}>
+                  <span class="mono">{era.from}</span>
+                  <span>
+                    named <strong>{displayName(era.name)}</strong>
+                    {era.to ? ` until ${era.to}` : " from here on"}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
           <ul class="definition-list">
             {envelope.lifetime.definitions.map((definition) => (
               <li key={`${definition.date}-${definition.line}`}>

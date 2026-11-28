@@ -79,6 +79,7 @@ export function EnvelopesView() {
       <div class="summary-band">
         <Stat
           label="Available"
+          tone={overspent.length > 0 ? "alert" : ""}
           value={
             <Money
               minor={model.totals.available}
@@ -86,12 +87,16 @@ export function EnvelopesView() {
               currency={model.fileCurrency}
             />
           }
-          detail={`${model.totals.activeCount} envelope${model.totals.activeCount === 1 ? "" : "s"}`}
+          detail={
+            overspent.length > 0
+              ? `${model.totals.activeCount} envelopes · ${overspent.length} overspent`
+              : `${model.totals.activeCount} envelope${model.totals.activeCount === 1 ? "" : "s"}`
+          }
         />
         <Stat
           label={
             isCurrentMonth
-              ? "Spent this month"
+              ? `Spent in ${monthLabel(selectedMonth)}`
               : `Spent in ${monthLabel(selectedMonth).split(" ")[0]}`
           }
           value={
@@ -102,9 +107,9 @@ export function EnvelopesView() {
             />
           }
           detail={
-            report && report.totals.budget > 0
-              ? `of ${formatMoney(report.totals.budget, model.precision, model.fileCurrency)} budgeted`
-              : "no budget targets yet"
+            report && report.totals.spendingTargets > 0
+              ? `of ${formatMoney(report.totals.spendingTargets, model.precision, model.fileCurrency)} budgeted`
+              : "nothing budgeted yet"
           }
         />
         <Stat
@@ -118,22 +123,25 @@ export function EnvelopesView() {
           }
           detail={monthLabel(selectedMonth)}
         />
-        <Stat
-          label={overspent.length > 0 ? "Overspent" : "Coverage"}
-          tone={overspent.length > 0 ? "alert" : ""}
-          value={
-            overspent.length > 0
-              ? `${overspent.length} envelope${overspent.length === 1 ? "" : "s"}`
-              : `${model.totals.budgetedCount}/${model.totals.activeCount}`
-          }
-          detail={
-            overspent.length > 0
-              ? overspent
-                  .map((envelope) => displayName(envelope.name))
-                  .join(", ")
-              : "envelopes with a budget"
-          }
-        />
+        {report && report.totals.fundCount > 0 ? (
+          <Stat
+            label="Funds"
+            value={
+              <Money
+                minor={report.totals.fundBalance}
+                precision={model.precision}
+                currency={model.fileCurrency}
+              />
+            }
+            detail={`of ${formatMoney(report.totals.fundTarget, model.precision, model.fileCurrency)} across ${report.totals.fundCount} fund${report.totals.fundCount === 1 ? "" : "s"}`}
+          />
+        ) : (
+          <Stat
+            label="Coverage"
+            value={`${model.totals.budgetedCount}/${model.totals.activeCount}`}
+            detail="envelopes with a budget"
+          />
+        )}
       </div>
 
       <div class="view-toolbar">
@@ -145,9 +153,7 @@ export function EnvelopesView() {
           <button
             type="button"
             class="button button-secondary"
-            onClick={() =>
-              (dialog.value = { type: "transaction", verb: "allocate" })
-            }
+            onClick={() => (dialog.value = { type: "distribute" })}
           >
             Add money
           </button>
@@ -161,6 +167,18 @@ export function EnvelopesView() {
         </div>
       </div>
 
+      {model.totals.budgetedCount > 0 ? (
+        <p class="view-caption">
+          Spending budgets are compared against{" "}
+          <strong>{monthLabel(selectedMonth)}</strong>. A budget has no period
+          in the file unless it is marked <code>accumulates=true</code>, which
+          makes it a fund and compares the balance instead.
+          {report && report.totals.fundCount > 0
+            ? ` ${report.totals.fundCount} envelope${report.totals.fundCount === 1 ? " is a fund" : "s are funds"}.`
+            : ""}
+        </p>
+      ) : null}
+
       <div class="envelope-grid">
         {active.map((envelope) => {
           const row = rowsByName.get(envelope.name);
@@ -168,11 +186,19 @@ export function EnvelopesView() {
           const budget = envelope.budget;
           const remaining = budget === null ? null : budget - spent;
           const negative = envelope.available < 0;
+          const isFund = envelope.accumulates;
           return (
             <button
               key={envelope.name}
               type="button"
               class={`envelope-card tone-${toneFor(envelope.name)}${negative ? " is-negative" : ""}`}
+              title={
+                budget === null
+                  ? `${displayName(envelope.name)}: available balance, no budget set`
+                  : envelope.accumulates
+                    ? `Cumulative fund: the available balance against a ${formatMoney(budget, model.precision, model.fileCurrency)} budget, declared with accumulates=true.`
+                    : `Spending in ${monthLabel(selectedMonth)} against a ${formatMoney(budget, model.precision, model.fileCurrency)} budget. The file records no period for a budget.`
+              }
               onClick={() =>
                 (dialog.value = {
                   type: "envelope-detail",
@@ -182,17 +208,30 @@ export function EnvelopesView() {
             >
               <span class="envelope-card-top">
                 <span class="envelope-name">{displayName(envelope.name)}</span>
-                {envelope.otherCurrencies.length > 0 ? (
+                {envelope.possiblyAffected ? (
                   <span
-                    class="badge"
-                    title="Amounts in another currency are tracked separately"
+                    class="badge badge-warn"
+                    title="An unsupported record mentions this envelope, so its balance may be wrong."
                   >
-                    {envelope.otherCurrencies
-                      .map((entry) => entry.currency)
-                      .join(" ")}
+                    check
+                  </span>
+                ) : envelope.incomplete ? (
+                  <span
+                    class="badge badge-warn"
+                    title="A record this app does not understand could affect this balance."
+                  >
+                    incomplete
                   </span>
                 ) : null}
                 {negative ? <span class="badge badge-alert">Over</span> : null}
+                {envelope.periodApplied ? null : (
+                  <span
+                    class="badge badge-warn"
+                    title={`This file declares period=${envelope.period}, reserved for the period extension. It is kept as written; the comparison shown is monthly.`}
+                  >
+                    period?
+                  </span>
+                )}
               </span>
 
               <span class="envelope-available">
@@ -206,15 +245,20 @@ export function EnvelopesView() {
               {budget !== null ? (
                 <>
                   <Progress
-                    value={spent}
+                    value={isFund ? envelope.available : spent}
                     max={budget}
                     tone={toneFor(envelope.name)}
-                    label={`${displayName(envelope.name)} budget used`}
+                    variant={isFund ? "funding" : "spending"}
+                    label={
+                      isFund
+                        ? `${displayName(envelope.name)} funded against its goal`
+                        : `${displayName(envelope.name)} budget used`
+                    }
                   />
                   <span class="envelope-card-meta">
                     <span>
                       <Money
-                        minor={spent}
+                        minor={isFund ? envelope.available : spent}
                         precision={model.precision}
                         currency={model.fileCurrency}
                       />{" "}
@@ -225,15 +269,25 @@ export function EnvelopesView() {
                         currency={model.fileCurrency}
                       />
                     </span>
-                    <span
-                      class={
-                        remaining !== null && remaining < 0 ? "text-alert" : ""
-                      }
-                    >
-                      {remaining !== null && remaining < 0
-                        ? `${formatMoney(-remaining, model.precision, model.fileCurrency)} over`
-                        : `${formatMoney(remaining ?? 0, model.precision, model.fileCurrency)} left`}
-                    </span>
+                    {isFund ? (
+                      <span class="muted">
+                        {envelope.available >= budget
+                          ? "fully funded"
+                          : `${formatMoney(budget - envelope.available, model.precision, model.fileCurrency)} to go`}
+                      </span>
+                    ) : (
+                      <span
+                        class={
+                          remaining !== null && remaining < 0
+                            ? "text-alert"
+                            : ""
+                        }
+                      >
+                        {remaining !== null && remaining < 0
+                          ? `${formatMoney(-remaining, model.precision, model.fileCurrency)} over`
+                          : `${formatMoney(remaining ?? 0, model.precision, model.fileCurrency)} left`}
+                      </span>
+                    )}
                   </span>
                 </>
               ) : (
@@ -241,7 +295,7 @@ export function EnvelopesView() {
                   <span>
                     {row?.allocated
                       ? `${formatMoney(row.allocated, model.precision, model.fileCurrency)} in`
-                      : "No budget target"}
+                      : "No budget set"}
                   </span>
                   <span>
                     {spent
@@ -267,10 +321,11 @@ export function EnvelopesView() {
       {unbudgeted.length > 0 ? (
         <p class="view-note">
           {unbudgeted.length === 1
-            ? `${displayName(unbudgeted[0].name)} has no budget target yet.`
-            : `${unbudgeted.length} envelopes have no budget target yet.`}{" "}
-          Targets are what you plan to spend in a month; available money is
-          separate and carries over.
+            ? `${displayName(unbudgeted[0].name)} has no budget yet.`
+            : `${unbudgeted.length} envelopes have no budget yet.`}{" "}
+          A budget is the plan. It has no period in the file unless it says{" "}
+          <code>accumulates=true</code>, which makes it a fund, and available
+          money is separate from it.
         </p>
       ) : null}
 

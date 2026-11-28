@@ -7,9 +7,11 @@ import {
   dialog,
   dismissNotice,
   drainQueue,
+  exportFileContent,
   fileKind,
   isSignedIn,
   localFiles,
+  maybeRemindToExport,
   notice,
   queuedForCurrent,
   remote,
@@ -25,6 +27,9 @@ import {
 } from "../store.js";
 import { ActivityView } from "./ActivityView.jsx";
 import { ConflictDialog } from "./ConflictDialog.jsx";
+import { DistributeDialog } from "./DistributeDialog.jsx";
+import { HelpDialog } from "./HelpDialog.jsx";
+import { NoteDialog } from "./NoteDialog.jsx";
 import { EnvelopeDetail } from "./EnvelopeDetail.jsx";
 import { EnvelopeDialog } from "./EnvelopeDialog.jsx";
 import { EnvelopesView } from "./EnvelopesView.jsx";
@@ -71,6 +76,7 @@ export default function App() {
     }, 60000);
 
     if (isSignedIn.value) refreshAllRemote();
+    maybeRemindToExport();
 
     return () => {
       window.removeEventListener("focus", onFocus);
@@ -105,6 +111,9 @@ export default function App() {
       } else if (event.key === "u" && undoEntry.value) {
         event.preventDefault();
         undoLast();
+      } else if (event.key === "?") {
+        event.preventDefault();
+        dialog.value = { type: "help" };
       } else if (event.key === "1") view.value = "envelopes";
       else if (event.key === "2") view.value = "activity";
       else if (event.key === "3") view.value = "file";
@@ -163,6 +172,15 @@ export default function App() {
           <SaveState />
           <button
             type="button"
+            class="icon-button"
+            title="How this works (?)"
+            aria-label="How this works"
+            onClick={() => (dialog.value = { type: "help" })}
+          >
+            ?
+          </button>
+          <button
+            type="button"
             class="button button-quiet"
             onClick={() => (dialog.value = { type: "settings" })}
           >
@@ -203,12 +221,22 @@ export default function App() {
           </button>
         ))}
         <span class="tabs-spacer" />
-        <span class="today-label">{dateLabel(model.today)}</span>
+        <span class="today-label">
+          {dateLabel(model.today)}
+          {model.totals.incomplete ? " · incomplete" : ""}
+        </span>
       </nav>
 
       {storageError.value ? (
         <div class="banner banner-error" role="alert">
-          {storageError.value}
+          <span>{storageError.value}</span>
+          <button
+            type="button"
+            class="button button-secondary small"
+            onClick={() => exportFileContent()}
+          >
+            Export now
+          </button>
         </div>
       ) : null}
 
@@ -246,6 +274,63 @@ export default function App() {
         </div>
       ) : null}
 
+      {model.unsupportedRecords.length > 0 ? (
+        <div class="banner banner-warn">
+          <span>
+            {model.unsupportedRecords.length} record
+            {model.unsupportedRecords.length === 1 ? " is" : "s are"} not
+            understood
+            {model.incompleteFrom === ""
+              ? "; figures for the whole file are incomplete."
+              : model.incompleteFrom
+                ? `; figures from ${model.incompleteFrom} onward are incomplete.`
+                : "."}
+          </span>
+          <button
+            type="button"
+            class="button button-quiet small"
+            onClick={() => (view.value = "file")}
+          >
+            Show records
+          </button>
+        </div>
+      ) : null}
+
+      {model.options?.unsupportedVersion ? (
+        <div class="banner banner-warn">
+          <span>
+            This file declares format version {model.options.unsupportedVersion}
+            ; this app implements 1.0. Records are read with 1.0 rules and
+            derived figures are marked incomplete.
+          </span>
+          <button
+            type="button"
+            class="button button-quiet small"
+            onClick={() => (view.value = "file")}
+          >
+            Show file
+          </button>
+        </div>
+      ) : null}
+
+      {!model.currencyReady ? (
+        <div class="banner banner-info">
+          <span>
+            {model.currencyStatus === "missing"
+              ? "This file does not declare a currency."
+              : `This file uses ${model.fileCurrency}, which this app cannot validate.`}{" "}
+            Amounts below use the file's own decimal scale.
+          </span>
+          <button
+            type="button"
+            class="button button-secondary small"
+            onClick={() => (dialog.value = { type: "settings", tab: "budget" })}
+          >
+            Set currency
+          </button>
+        </div>
+      ) : null}
+
       {model.errors.length > 0 ? (
         <div class="banner banner-error">
           <span>
@@ -279,7 +364,8 @@ export default function App() {
           text
         </span>
         <span class="shortcut-hints">
-          <kbd>/</kbd> record <kbd>u</kbd> undo <kbd>1–3</kbd> views
+          <kbd>/</kbd> record <kbd>u</kbd> undo <kbd>1–3</kbd> views{" "}
+          <kbd>?</kbd> help
         </span>
       </footer>
 
@@ -292,6 +378,18 @@ export default function App() {
               class="button button-quiet small"
               onClick={() => {
                 undoLast();
+                dismissNotice();
+              }}
+            >
+              {notice.value.action.label}
+            </button>
+          ) : null}
+          {notice.value.action?.type === "export" ? (
+            <button
+              type="button"
+              class="button button-secondary small"
+              onClick={() => {
+                exportFileContent();
                 dismissNotice();
               }}
             >
@@ -318,7 +416,16 @@ export default function App() {
       {dialog.value?.type === "envelope-detail" ? (
         <EnvelopeDetail payload={dialog.value} />
       ) : null}
-      {dialog.value?.type === "settings" ? <FilesDialog /> : null}
+      {dialog.value?.type === "distribute" ? (
+        <DistributeDialog payload={dialog.value} />
+      ) : null}
+      {dialog.value?.type === "note" ? (
+        <NoteDialog payload={dialog.value} />
+      ) : null}
+      {dialog.value?.type === "help" ? <HelpDialog /> : null}
+      {dialog.value?.type === "settings" ? (
+        <FilesDialog payload={dialog.value} />
+      ) : null}
       {dialog.value?.type === "conflict" ? (
         <ConflictDialog payload={dialog.value} />
       ) : null}

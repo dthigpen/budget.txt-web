@@ -12,16 +12,13 @@ import {
   currentModel,
   dialog,
   documentOperationLabel,
+  envelopeAliases,
   envelopeNames,
   settings,
 } from "../store.js";
 import { EnvelopeChip } from "./bits.jsx";
 
-const EXAMPLES = [
-  "42.18 groceries",
-  "+500 groceries",
-  "move 50 groceries dining",
-];
+const EXAMPLES = ["groceries 42.18", "groceries +500", "groceries dining 50"];
 
 export function QuickEntry() {
   const inputRef = useRef(null);
@@ -35,6 +32,7 @@ export function QuickEntry() {
     () =>
       parseQuickEntry(text, {
         envelopes: names,
+        aliases: envelopeAliases.value,
         today: model.today,
         precision,
         currency: fileCurrency,
@@ -52,8 +50,15 @@ export function QuickEntry() {
 
   function submit() {
     if (!text.trim()) return;
+    if (!model.currencyReady) {
+      setError(
+        "This file has no usable currency, so amounts cannot be validated. Set one in Files & settings → Budget options.",
+      );
+      return;
+    }
     const result = parseQuickEntry(text, {
       envelopes: names,
+      aliases: envelopeAliases.value,
       today: model.today,
       precision,
       currency: fileCurrency,
@@ -85,11 +90,17 @@ export function QuickEntry() {
           : result.draft.verb === "move"
             ? "Moved"
             : "Deallocated";
-    announce(`${verbLabel} ${amount} ${target ? `· ${target}` : ""}`.trim(), {
-      kind: "success",
-      timeout: 5000,
-      action: { label: "Undo", type: "undo" },
-    });
+    const renamed = result.renamedFrom
+      ? ` · ${result.renamedFrom} is now ${result.draft.values.envelope ?? result.draft.values.from}`
+      : "";
+    announce(
+      `${verbLabel} ${amount} ${target ? `· ${target}` : ""}${renamed}`.trim(),
+      {
+        kind: "success",
+        timeout: 5000,
+        action: { label: "Undo", type: "undo" },
+      },
+    );
     setText("");
     setError("");
     inputRef.current?.focus();
@@ -130,7 +141,7 @@ export function QuickEntry() {
             class="quick-input"
             type="text"
             value={text}
-            placeholder="42.18 groceries"
+            placeholder="groceries 42.18"
             autocomplete="off"
             spellcheck={false}
             onInput={(event) => {
@@ -184,7 +195,12 @@ export function QuickEntry() {
           </div>
         ) : (
           <div class="quick-message">
-            {preview ? (
+            {!model.currencyReady ? (
+              <span class="quick-error">
+                No currency declared — set one in Files &amp; settings → Budget
+                options before recording amounts.
+              </span>
+            ) : preview ? (
               <span class="quick-preview">{preview}</span>
             ) : (
               <>

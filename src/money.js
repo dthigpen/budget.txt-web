@@ -2,12 +2,18 @@
  * Exact-decimal money handling.
  *
  * budget.txt requires money to be exact decimal quantities, so every amount is
- * stored as an integer number of minor units (cents for USD, yen for JPY, ...)
+ * stored as an integer number of minor units (cents for USD, yen for JPY, …)
  * and only converted to a string at the edges.
+ *
+ * The grammar for an ordinary amount is `[0-9]+(\.[0-9]+)?`. A leading `-` is
+ * only accepted where the format says so (a `balance` assertion, which asserts
+ * a resulting balance rather than performing an operation). A value with more
+ * fractional digits than the currency permits is rejected, never rounded.
  */
 
-// Currencies whose minor unit is the currency itself.
-const ZERO_DECIMAL = new Set([
+/** ISO 4217 minor units, grouped by number of decimal places. */
+const ZERO_DECIMAL = [
+  // Currencies with no minor unit.
   "BIF",
   "CLP",
   "DJF",
@@ -25,18 +31,49 @@ const ZERO_DECIMAL = new Set([
   "XAF",
   "XOF",
   "XPF",
-]);
+  // Funds, metals and testing codes: no minor unit either.
+  "XAU",
+  "XAG",
+  "XBA",
+  "XBB",
+  "XBC",
+  "XBD",
+  "XDR",
+  "XPD",
+  "XPT",
+  "XSU",
+  "XTS",
+  "XUA",
+  "XXX",
+];
 
-// Currencies with three decimal places.
-const THREE_DECIMAL = new Set([
-  "BHD",
-  "IQD",
-  "JOD",
-  "KWD",
-  "LYD",
-  "OMR",
-  "TND",
-]);
+// Currencies whose minor unit is one fifth of the major unit.
+const ONE_DECIMAL = ["MGA", "MRU"];
+
+const THREE_DECIMAL = ["BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND"];
+
+const FOUR_DECIMAL = ["CLF", "UYW"];
+
+// Every remaining ISO 4217 code uses two decimal places. Currency codes that
+// are not in this set are unsupported: the format does not allow guessing a
+// precision, so tools must report them instead of assuming two decimals.
+const TWO_DECIMAL = `AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN
+BMD BND BOB BOV BRL BSD BTN BWP BYN BZD CAD CDF CHE CHF CHW CNY COP COU CRC
+CUC CUP CVE CZK DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GEL GHS GIP GMD GTQ
+GYD HKD HNL HRK HTG HUF IDR ILS INR IRR JMD KES KGS KHR KPW KYD KZT LAK LBP
+LKR LRD LSL LYD MAD MDL MKD MMK MNT MOP MUR MVR MWK MXN MXV MYR MZN NAD NGN
+NIO NOK NPR NZD PAB PEN PGK PHP PKR PLN QAR RON RSD RUB SAR SBD SCR SDG SEK
+SGD SHP SLE SLL SOS SRD SSP STN SVC SYP SZL THB TJS TMT TOP TRY TTD TWD TZS
+UAH USD USN UYU UZS VED VEF VES WST XCD YER ZAR ZMW ZWL`.split(/\s+/);
+
+const BY_CURRENCY = new Map();
+for (const code of ZERO_DECIMAL) BY_CURRENCY.set(code, 0);
+for (const code of ONE_DECIMAL) BY_CURRENCY.set(code, 1);
+for (const code of THREE_DECIMAL) BY_CURRENCY.set(code, 3);
+for (const code of FOUR_DECIMAL) BY_CURRENCY.set(code, 4);
+for (const code of TWO_DECIMAL) BY_CURRENCY.set(code, 2);
+
+export const DEFAULT_PRECISION = 2;
 
 const SYMBOLS = {
   USD: "$",
@@ -59,23 +96,27 @@ const SYMBOLS = {
   ZAR: "R",
 };
 
-export const DEFAULT_PRECISION = 2;
-
 /** Uppercases and trims a currency code, returning "" when absent. */
 export function normalizeCurrency(code) {
   return typeof code === "string" ? code.trim().toUpperCase() : "";
 }
 
+export function isKnownCurrency(code) {
+  return BY_CURRENCY.has(normalizeCurrency(code));
+}
+
+/** Every currency code this implementation understands, for pickers. */
+export function currencyCodes() {
+  return [...BY_CURRENCY.keys()].sort();
+}
+
 /**
- * Number of decimal places for a currency. Unknown/absent currencies fall back
- * to the caller's default (two decimals unless the file says otherwise).
+ * Decimal places for a currency, or `null` when the code is missing or not
+ * recognised. Callers must not substitute a default: the precision has to be
+ * resolved, or the amounts reported as unverifiable.
  */
-export function currencyPrecision(code, fallback = DEFAULT_PRECISION) {
-  const normalized = normalizeCurrency(code);
-  if (!normalized) return fallback;
-  if (ZERO_DECIMAL.has(normalized)) return 0;
-  if (THREE_DECIMAL.has(normalized)) return 3;
-  return DEFAULT_PRECISION;
+export function currencyPrecision(code) {
+  return BY_CURRENCY.get(normalizeCurrency(code)) ?? null;
 }
 
 export function currencySymbol(code) {
@@ -84,53 +125,71 @@ export function currencySymbol(code) {
 }
 
 /**
- * Parses a monetary amount string into integer minor units.
+ * Splits an amount token into exact decimal parts without applying a currency
+ * precision. Used to inspect the file's own scale (for example when the
+ * currency is unsupported) without assuming a number of decimal places.
  *
- * Accepts `42`, `42.5`, `42.50`, `.5` and, when `allowNegative` is set, a
- * leading `-`. Rejects thousands separators, exponents, a leading `+`, and
- * more decimal places than the currency allows.
+ * @returns {{ok: true, negative: boolean, whole: string, fraction: string,
+ *            decimals: number} | {ok: false, reason: string}}
+ */
+export function amountParts(text, options = {}) {
+  const { allowNegative = false } = options;
+  if (typeof text !== "string" || text === "") {
+    return { ok: false, reason: "An amount is required." };
+  }
+  const match = text.match(/^(-?)(\d+)(?:\.(\d+))?$/);
+  if (!match) {
+    return {
+      ok: false,
+      reason: `"${text}" is not a valid amount; expected digits, optionally with a decimal point.`,
+    };
+  }
+  const [, sign, whole, fraction = ""] = match;
+  const negative = sign === "-";
+  if (negative && !allowNegative) {
+    return {
+      ok: false,
+      reason:
+        "Negative amounts are not allowed here; use the verb that matches the direction.",
+    };
+  }
+  return { ok: true, negative, whole, fraction, decimals: fraction.length };
+}
+
+/** Converts exact decimal parts to integer minor units at a given precision. */
+export function minorFromParts(parts, precision) {
+  if (!parts?.ok)
+    return { ok: false, reason: parts?.reason ?? "Invalid amount." };
+  if (parts.decimals > precision) {
+    return {
+      ok: false,
+      reason: `Too many decimal places for this currency (at most ${precision}).`,
+    };
+  }
+  const whole = Number(parts.whole);
+  if (!Number.isSafeInteger(whole)) {
+    return { ok: false, reason: "This amount is too large." };
+  }
+  const suffix = parts.fraction.padEnd(precision, "0");
+  const minor = whole * 10 ** precision + Number(suffix === "" ? 0 : suffix);
+  if (!Number.isSafeInteger(minor)) {
+    return { ok: false, reason: "This amount is too large." };
+  }
+  return { ok: true, minor: parts.negative ? -minor : minor };
+}
+
+/**
+ * Parses an amount token against a currency's precision.
  *
  * @returns {{ok: true, minor: number, precision: number} | {ok: false, reason: string}}
  */
 export function parseAmount(text, options = {}) {
   const { precision = DEFAULT_PRECISION, allowNegative = false } = options;
-  if (typeof text !== "string" || text === "") {
-    return { ok: false, reason: "An amount is required." };
-  }
-  const match = text.match(/^(-?)(\d*)(?:\.(\d*))?$/);
-  if (!match) {
-    return {
-      ok: false,
-      reason: `"${text}" is not a plain decimal amount.`,
-    };
-  }
-  const [, sign, whole, fraction = ""] = match;
-  if (whole === "" && fraction === "") {
-    return { ok: false, reason: `"${text}" is not a plain decimal amount.` };
-  }
-  const negative = sign === "-";
-  if (negative && !allowNegative) {
-    return {
-      ok: false,
-      reason: "Negative amounts are not allowed here; use the opposite verb.",
-    };
-  }
-  if (fraction.length > precision) {
-    return {
-      ok: false,
-      reason: `"${text}" has more than ${precision} decimal place${precision === 1 ? "" : "s"}.`,
-    };
-  }
-  const wholeValue = whole === "" ? 0 : Number(whole);
-  if (!Number.isSafeInteger(wholeValue)) {
-    return { ok: false, reason: `"${text}" is too large.` };
-  }
-  const scale = 10 ** precision;
-  const minor = wholeValue * scale + Number(fraction.padEnd(precision, "0"));
-  if (!Number.isSafeInteger(minor)) {
-    return { ok: false, reason: `"${text}" is too large.` };
-  }
-  return { ok: true, minor: negative ? -minor : minor, precision };
+  const parts = amountParts(text, { allowNegative });
+  if (!parts.ok) return parts;
+  const minor = minorFromParts(parts, precision);
+  if (!minor.ok) return minor;
+  return { ok: true, minor: minor.minor, precision };
 }
 
 /** Formats integer minor units as a plain decimal string. */
@@ -150,7 +209,7 @@ export function formatAmount(minor, precision = DEFAULT_PRECISION) {
 
 /**
  * Human-facing money string, e.g. `$42.18`, `-$1,204.00`, `¥1,200`.
- * For an unknown currency it returns `1,204.00` with no symbol.
+ * With no currency it returns `1,204.00` and no symbol.
  */
 export function formatMoney(
   minor,
@@ -178,8 +237,9 @@ export function rescale(minor, from, to) {
 }
 
 /**
- * Parses a user-typed amount with optional currency symbols/separators. Used by
- * UI inputs only; the file parser is strict.
+ * Parses a user-typed amount. UI inputs may accept symbols, separators,
+ * parentheses and a leading `.5`; what gets written to the file is always the
+ * canonical form produced by `formatAmount`.
  */
 export function parseLooseAmount(text, options = {}) {
   const { precision = DEFAULT_PRECISION, allowNegative = true } = options;
@@ -201,6 +261,9 @@ export function parseLooseAmount(text, options = {}) {
   if (!/^\d*\.?\d*$/.test(cleaned) || cleaned === "" || cleaned === ".") {
     return { ok: false, reason: `"${text}" is not a number.` };
   }
+  // Accept a bare decimal fraction on input (`0.5` once written).
+  if (cleaned.startsWith(".")) cleaned = `0${cleaned}`;
+  if (cleaned.endsWith(".")) cleaned = cleaned.slice(0, -1);
   const parsed = parseAmount(cleaned, {
     precision,
     allowNegative: allowNegative || negative,

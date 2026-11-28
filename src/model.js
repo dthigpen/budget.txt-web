@@ -5,41 +5,48 @@
  * The file is the source of truth: nothing here mutates it. Every derived value
  * (available balance, budget target, month totals) is computed from the dated
  * record stream plus the definitions applicable at that date.
+ *
+ * Two rules matter for honesty:
+ *  - Unsupported records are never evaluated, and every figure they could
+ *    affect is marked incomplete rather than presented as authoritative.
+ *  - Amounts are exact decimal minor units resolved against the file's single
+ *    currency. If the currency cannot be resolved, figures are still shown
+ *    (using the file's own scale) but flagged as unverified.
  */
 import {
+  ENVELOPE_ACCUMULATES,
+  ENVELOPE_PERIOD,
+  definitionProperty,
+  nameIssue,
+  isCleared,
   keywordValue,
+  parseAmountToken,
   positionalValue,
-  recordAmount,
   recordBudget,
+  tokenize,
   unknownKeywords,
 } from "./budgetTxt.js";
 import {
+  amountParts,
+  currencyPrecision,
+  formatAmount,
+  normalizeCurrency,
+} from "./money.js";
+import {
   compareDates,
   daysInMonth,
+  isDate,
   monthEnd,
   monthStart,
   todayISO,
 } from "./dates.js";
-import {
-  currencyPrecision,
-  DEFAULT_PRECISION,
-  formatAmount,
-  normalizeCurrency,
-} from "./money.js";
+import { suggestEnvelopes } from "./envelopeNames.js";
 
 const MONEY_VERBS = new Set(["allocate", "spend", "move", "deallocate"]);
 
-function emptyBuckets() {
-  return Object.create(null);
-}
-
-function addBucket(buckets, currency, minor) {
-  buckets[currency] = (buckets[currency] ?? 0) + minor;
-}
-
 /**
  * @param {ReturnType<import("./budgetTxt.js").parseDocument>} doc
- * @param {{today?: string, defaultPrecision?: number}} [options]
+ * @param {{today?: string}} [options]
  */
 export function evaluate(doc, options = {}) {
   const today = options.today || todayISO();
@@ -48,24 +55,28 @@ export function evaluate(doc, options = {}) {
     currency: "",
     strictKeys: false,
     allow: new Set(),
+    unsupportedVersion: "",
   };
   const fileCurrency = normalizeCurrency(fileOptions.currency);
-  const precision = currencyPrecision(
-    fileCurrency,
-    options.defaultPrecision ?? DEFAULT_PRECISION,
-  );
+  const declaredPrecision = currencyPrecision(fileCurrency);
+  const nodes = doc.nodes ?? [];
+  const currencyStatus =
+    declaredPrecision === null
+      ? fileCurrency === ""
+        ? "missing"
+        : "unsupported"
+      : "ok";
+
   const issues = (doc.issues ?? []).map((entry) => ({
     ...entry,
-    line: entry.line ?? null,
     node: null,
   }));
-
-  const nodes = doc.nodes ?? [];
-  const envelopes = new Map();
-  const envelopeOrder = [];
+  const envelopes = new Map(); // current name -> envelope
+  const envelopesInOrder = [];
+  const nameIndex = new Map(); // name -> [{envelope, era}]
+  const renames = []; // {from, to, date, line}
   const transactions = [];
   const assertions = [];
-  const timeline = [];
 
   function pushIssue(node, severity, code, message, extra = {}) {
     issues.push({
@@ -79,25 +90,219 @@ export function evaluate(doc, options = {}) {
   }
 
   for (const node of nodes) {
-    for (const issue of node.issues ?? []) {
-      pushIssue(node, issue.severity, issue.code, issue.message);
+    for (const nodeIssue of node.issues ?? []) {
+      pushIssue(node, nodeIssue.severity, nodeIssue.code, nodeIssue.message);
     }
   }
 
-  function getEnvelope(name) {
-    let envelope = envelopes.get(name);
-    if (!envelope) {
-      envelope = { name, lifetimes: [], firstLine: null };
-      envelopes.set(name, envelope);
-      envelopeOrder.push(name);
+  // Without a resolvable currency, precision has to come from the file's own
+  // scale. That keeps balances exact without pretending to know the currency.
+  const precision = declaredPrecision ?? observedPrecision(nodes) ?? 0;
+
+  if (currencyStatus !== "ok") {
+    pushIssue(
+      null,
+      "unsupported",
+      currencyStatus === "missing"
+        ? "currency-missing"
+        : "currency-unsupported",
+      currencyStatus === "missing"
+        ? "This file does not declare a currency, so amounts cannot be validated. Add !options currency=… (for example USD). Figures below use the file's own decimal scale."
+        : `"${fileCurrency}" is not a currency this tool knows, so amounts cannot be validated. Figures below use the file's own decimal scale.`,
+    );
+  }
+
+  // Records this tool cannot interpret. Their effect is unknowable, so every
+  // figure from the earliest of them onward is marked incomplete.
+  //
+  // A malformed line that still looks like a dated record counts too: a typo in
+  // a date or a verb must not let the remaining balances pass as authoritative.
+  const unsupportedRecords = [];
+  for (const node of nodes) {
+    if (node.kind === "unsupported") {
+      unsupportedRecords.push({
+        line: node.line,
+        raw: node.raw ?? "",
+        verb: node.verb ?? "",
+        date: node.date ?? "",
+        reason: "unsupported-verb",
+      });
+      continue;
     }
+    if (node.kind !== "invalid") continue;
+    const prefix = /^(\d{4}-\d{2}-\d{2})/.exec((node.raw ?? "").trim());
+    if (!prefix) continue;
+    unsupportedRecords.push({
+      line: node.line,
+      raw: node.raw ?? "",
+      verb: prefix[1],
+      date: isDate(prefix[1]) ? prefix[1] : "",
+      reason: "unparsed-record",
+    });
+  }
+
+  /**
+   * An envelope is keyed by its *current* name; `nameIndex` maps every name it
+   * has ever had to the dates that name was in use, so lookups are date-aware
+   * and a rename keeps one identity (balance, properties, history).
+   */
+  function indexName(envelope, era) {
+    const pairs = nameIndex.get(era.name) ?? [];
+    pairs.push({ envelope, era });
+    nameIndex.set(era.name, pairs);
+  }
+
+  function createEnvelope(name, date, line) {
+    const era = { name, from: date, to: null };
+    const envelope = {
+      name,
+      lifetimes: [],
+      firstLine: line,
+      names: [era],
+    };
+    envelopes.set(name, envelope);
+    envelopesInOrder.push(envelope);
+    indexName(envelope, era);
     return envelope;
+  }
+
+  /** The envelope a name refers to on a date, following renames. */
+  function envelopeAt(name, date) {
+    const pairs = nameIndex.get(name);
+    if (!pairs) return null;
+    const pair = pairs.find(
+      (entry) =>
+        compareDates(entry.era.from, date) <= 0 &&
+        (entry.era.to === null || compareDates(date, entry.era.to) <= 0),
+    );
+    return pair?.envelope ?? null;
+  }
+
+  /** Renames an envelope's active lifetime, re-keying it under the new name. */
+  function renameEnvelope(node, newName, oldName) {
+    const problem = nameIssue(oldName);
+    if (problem?.severity === "error") {
+      pushIssue(node, "error", "formerly-name", problem.message);
+      return null;
+    }
+    if (oldName === newName) {
+      pushIssue(
+        node,
+        "error",
+        "formerly-self",
+        `"${newName}" cannot be renamed to itself.`,
+      );
+      return null;
+    }
+    const target = envelopeAt(oldName, node.date);
+    if (!target) {
+      const pairs = nameIndex.get(oldName);
+      const hint = pairs
+        ? ` It was renamed to "${pairs[pairs.length - 1].envelope.name}" on ${renames.find((entry) => entry.from === oldName)?.date ?? "an earlier date"}.`
+        : describeNameSuggestions(oldName);
+      pushIssue(
+        node,
+        "error",
+        "formerly-unknown",
+        `Cannot rename "${oldName}" on ${node.date}: no active envelope with that name.${hint}`,
+      );
+      return null;
+    }
+    const existing = envelopes.get(newName);
+    if (existing) {
+      const closedOn = existing.lifetimes.at(-1)?.endDate ?? null;
+      pushIssue(
+        node,
+        "error",
+        closedOn ? "formerly-reused" : "formerly-taken",
+        closedOn
+          ? `Cannot rename "${oldName}" to "${newName}": that name was already used until ${closedOn}. Pick a name that has never been used, so one name never means two envelopes.`
+          : `Cannot rename "${oldName}" to "${newName}": "${newName}" is already an active envelope.`,
+      );
+      return null;
+    }
+    const prior = nameIndex.get(newName);
+    if (prior?.length) {
+      const last = prior[prior.length - 1];
+      pushIssue(
+        node,
+        "error",
+        "formerly-reused",
+        `Cannot rename "${oldName}" to "${newName}": that name was already used${
+          last.era.to ? ` until ${last.era.to}` : ""
+        }. Pick a name that has never been used, so one name never means two envelopes.`,
+      );
+      return null;
+    }
+
+    // Re-key: same envelope, new name. The old name stays valid through the
+    // rename date itself, so same-day records are unambiguous either way.
+    const era = target.names[target.names.length - 1];
+    era.to = node.date;
+    const nextEra = { name: newName, from: node.date, to: null };
+    target.names.push(nextEra);
+    envelopes.delete(oldName);
+    target.name = newName;
+    envelopes.set(newName, target);
+    indexName(target, nextEra);
+    renames.push({
+      from: oldName,
+      to: newName,
+      date: node.date,
+      line: node.line,
+    });
+    return target;
+  }
+
+  /** Why a name does not resolve to a lifetime on a date: code + message. */
+  function explainName(name, date) {
+    const pairs = nameIndex.get(name);
+    if (!pairs?.length) {
+      return {
+        code: "unknown-envelope",
+        message: `Envelope "${name}" is not defined.${describeNameSuggestions(name)}`,
+      };
+    }
+    const rename = renames.find(
+      (entry) => entry.from === name && compareDates(entry.date, date) < 0,
+    );
+    if (rename) {
+      return {
+        code: "renamed-name",
+        message: `Envelope "${name}" was renamed to "${rename.to}" on ${rename.date}; use the new name from then on.`,
+      };
+    }
+    const envelope = pairs[pairs.length - 1].envelope;
+    const first = envelope.lifetimes[0];
+    if (first && compareDates(date, first.startDate) < 0) {
+      return {
+        code: "inactive-envelope",
+        message: `Envelope "${name}" is first defined on ${first.startDate}.`,
+      };
+    }
+    const closed = envelope.lifetimes[envelope.lifetimes.length - 1];
+    if (closed.endDate && compareDates(date, closed.endDate) > 0) {
+      return {
+        code: "inactive-envelope",
+        message: `Envelope "${name}" was closed on ${closed.endDate}.`,
+      };
+    }
+    return {
+      code: "inactive-envelope",
+      message: `Envelope "${name}" has no active lifetime on ${date}.`,
+    };
+  }
+
+  function describeNameSuggestions(name) {
+    const near = suggestEnvelopes(name, [...envelopes.keys()], 3);
+    return near.length ? ` Did you mean ${near.join(", ")}?` : "";
   }
 
   function openLifetime(envelope, date, line) {
     const lifetime = {
       id: `${envelope.name}#${envelope.lifetimes.length + 1}`,
       name: envelope.name,
+      envelope,
       index: envelope.lifetimes.length + 1,
       startDate: date,
       endDate: null,
@@ -105,7 +310,6 @@ export function evaluate(doc, options = {}) {
       events: [],
       closeLine: null,
       firstLine: line,
-      balances: emptyBuckets(),
     };
     envelope.lifetimes.push(lifetime);
     if (envelope.firstLine === null) envelope.firstLine = line;
@@ -113,7 +317,7 @@ export function evaluate(doc, options = {}) {
   }
 
   function lifetimeAt(name, date) {
-    const envelope = envelopes.get(name);
+    const envelope = envelopeAt(name, date);
     if (!envelope) return null;
     return (
       envelope.lifetimes.find(
@@ -131,7 +335,7 @@ export function evaluate(doc, options = {}) {
   for (const node of nodes) {
     if (
       node.kind === "record" &&
-      node.issues.every((i) => i.severity !== "error")
+      node.issues.every((entry) => entry.severity !== "error")
     ) {
       dated.push(node);
     }
@@ -147,9 +351,58 @@ export function evaluate(doc, options = {}) {
   for (const node of definitionNodes) {
     const name = positionalValue(node, "envelope");
     if (!name) continue;
-    const envelope = getEnvelope(name);
 
-    if (node.verb === "envelope") {
+    if (node.verb === "close") {
+      const lifetime = lifetimeAt(name, node.date);
+      if (!lifetime) {
+        pushIssue(
+          node,
+          "error",
+          "close-unknown",
+          `Cannot close "${name}" on ${node.date}: ${explainName(name, node.date).message}`,
+        );
+        continue;
+      }
+      if (lifetime.endDate !== null) {
+        if (lifetime.endDate === node.date) continue; // duplicate close
+        pushIssue(
+          node,
+          "error",
+          "close-closed",
+          `"${name}" is already closed (${lifetime.endDate}).`,
+        );
+        continue;
+      }
+      lifetime.endDate = node.date;
+      lifetime.closeLine = node.line;
+      // The name stops being usable after the close date, so a later definition
+      // of the same name is unambiguously a new envelope.
+      const era = lifetime.envelope?.names.at(-1);
+      if (era && era.to === null) era.to = node.date;
+      continue;
+    }
+
+    {
+      // `formerly=OLD` renames that envelope's active lifetime instead of
+      // starting a new one; everything else is an ordinary definition.
+      const formerly = definitionProperty(node, "formerly");
+      let envelope;
+      if (formerly.present && !formerly.cleared) {
+        envelope = renameEnvelope(node, name, formerly.value);
+        if (!envelope) continue;
+      } else {
+        if (formerly.cleared) {
+          pushIssue(
+            node,
+            "error",
+            "formerly-value",
+            "formerly takes the previous name of the envelope; there is nothing to clear.",
+          );
+        }
+        envelope =
+          envelopes.get(name) ?? createEnvelope(name, node.date, node.line);
+      }
+
       const open = envelope.lifetimes[envelope.lifetimes.length - 1];
       let lifetime;
       if (!open) {
@@ -161,7 +414,7 @@ export function evaluate(doc, options = {}) {
           node,
           "error",
           "lifetime-boundary",
-          `"${name}" is closed and redefined on ${node.date}; same-day order is not defined. Use different dates.`,
+          `"${name}" is closed and redefined on ${node.date}; a close is effective at the end of its date, so a new lifetime must start on a later date.`,
         );
         lifetime = open;
       } else {
@@ -170,22 +423,55 @@ export function evaluate(doc, options = {}) {
 
       const properties = {};
       const budget = recordBudget(node, precision);
-      if (keywordValue(node, "budget") !== "") {
-        if (!budget) {
-          pushIssue(
-            node,
-            "error",
-            "budget",
-            "budget must be a non-negative amount.",
-          );
-        } else if (!budget.ok) {
-          pushIssue(node, "error", "budget", budget.reason);
+      if (budget) {
+        if (budget.error) {
+          pushIssue(node, "error", "budget", budget.error);
+        } else if (budget.cleared) {
+          properties.budget = null;
         } else {
           properties.budget = budget.minor;
         }
       }
-      if (keywordValue(node, "note") !== "") {
-        properties.note = keywordValue(node, "note");
+      const note = definitionProperty(node, "note");
+      if (note.present) properties.note = note.cleared ? null : note.value;
+
+      const accumulates = definitionProperty(node, ENVELOPE_ACCUMULATES);
+      if (accumulates.present) {
+        if (accumulates.cleared) {
+          pushIssue(
+            node,
+            "error",
+            "accumulates-value",
+            `${ENVELOPE_ACCUMULATES} takes true or false; write ${ENVELOPE_ACCUMULATES}=false to turn it off.`,
+          );
+        } else {
+          const value = parseBoolean(accumulates.value);
+          if (value === null) {
+            pushIssue(
+              node,
+              "error",
+              "accumulates-value",
+              `${ENVELOPE_ACCUMULATES} takes true or false; found "${accumulates.value}".`,
+            );
+          } else {
+            properties.accumulates = value;
+          }
+        }
+      }
+
+      // `period` belongs to the period extension. It is recognised, preserved,
+      // and reported, but not applied — and it never makes figures incomplete,
+      // because money is read exactly either way. Only the comparison shown
+      // would be the wrong one.
+      const period = definitionProperty(node, ENVELOPE_PERIOD);
+      if (period.present && !period.cleared) {
+        properties.period = period.value;
+        pushIssue(
+          node,
+          "warning",
+          "period-not-applied",
+          `period="${period.value}" is reserved for the period extension and is kept as written; this app compares spending against the monthly window instead.`,
+        );
       }
 
       const sameDate = lifetime.definitions.filter(
@@ -205,62 +491,25 @@ export function evaluate(doc, options = {}) {
           );
         }
       }
-      const definition = {
+      lifetime.definitions.push({
         date: node.date,
         line: node.line,
         props: properties,
         node,
-      };
-      lifetime.definitions.push(definition);
-      timeline.push({ kind: "definition", node, lifetime });
+      });
       continue;
     }
-
-    // close envelope NAME
-    const lifetime = lifetimeAt(name, node.date);
-    if (!lifetime) {
-      pushIssue(
-        node,
-        "error",
-        "close-unknown",
-        `Cannot close "${name}" on ${node.date}: no active lifetime.`,
-      );
-      continue;
-    }
-    if (lifetime.endDate !== null) {
-      if (lifetime.endDate === node.date) continue; // duplicate close, harmless
-      pushIssue(
-        node,
-        "error",
-        "close-closed",
-        `"${name}" is already closed (${lifetime.endDate}).`,
-      );
-      continue;
-    }
-    lifetime.endDate = node.date;
-    lifetime.closeLine = node.line;
-    timeline.push({ kind: "close", node, lifetime });
   }
 
-  // Pass 2: money events grouped by date so that same-day order never matters.
+  // Pass 2: money events grouped by date so same-day order never matters.
   const moneyNodes = byDate.filter((node) => MONEY_VERBS.has(node.verb));
   const assertionNodes = byDate.filter((node) => node.verb === "balance");
-  const otherNodes = byDate.filter(
-    (node) =>
-      !MONEY_VERBS.has(node.verb) &&
-      node.verb !== "balance" &&
-      node.verb !== "envelope" &&
-      node.verb !== "close",
-  );
-
   const dates = [...new Set(byDate.map((node) => node.date))].sort(
     compareDates,
   );
 
   function transactionFor(node) {
     const currencyKeyword = normalizeCurrency(keywordValue(node, "currency"));
-    const currency = currencyKeyword || fileCurrency;
-    const eventPrecision = currencyPrecision(currency, precision);
     const verb = node.verb;
     const base = {
       id: `line-${node.line}`,
@@ -269,8 +518,8 @@ export function evaluate(doc, options = {}) {
       date: node.date,
       month: node.date.slice(0, 7),
       verb,
-      currency,
-      precision: eventPrecision,
+      currency: fileCurrency,
+      precision,
       amount: null,
       amountText: "",
       envelope: "",
@@ -282,6 +531,19 @@ export function evaluate(doc, options = {}) {
       deltas: [],
     };
 
+    function reject(severity, code, message) {
+      pushIssue(node, severity, code, message);
+      return { transaction: base, ok: false };
+    }
+
+    if (currencyKeyword && currencyKeyword !== fileCurrency) {
+      return reject(
+        "error",
+        "event-currency",
+        andCurrencyMismatch(fileCurrency, currencyKeyword),
+      );
+    }
+
     if (verb === "move") {
       base.from = positionalValue(node, "from");
       base.to = positionalValue(node, "to");
@@ -289,41 +551,20 @@ export function evaluate(doc, options = {}) {
       base.envelope = positionalValue(node, "envelope");
     }
 
-    const parsed = recordAmount(node, eventPrecision);
-    if (!parsed.ok) {
-      pushIssue(node, "error", "amount", parsed.reason);
-      return { transaction: base, ok: false };
-    }
+    const parsed = parseAmountToken(positionalValue(node, "amount"), {
+      precision,
+    });
+    if (!parsed.ok) return reject("error", "amount", parsed.reason);
     base.amount = parsed.minor;
-    base.amountText = formatAmount(parsed.minor, eventPrecision);
-
-    if (currency !== fileCurrency) {
-      pushIssue(
-        node,
-        "warning",
-        "cross-currency",
-        `Amount is in ${currency}; it is tracked separately and not included in the ${fileCurrency || "file"} balance.`,
-      );
-    }
+    base.amountText = String(positionalValue(node, "amount"));
 
     if (verb === "move") {
       if (base.from === base.to) {
-        pushIssue(
-          node,
+        return reject(
           "error",
           "move-same",
           "Cannot move money to the same envelope.",
         );
-        return { transaction: base, ok: false };
-      }
-      if (currency !== fileCurrency) {
-        pushIssue(
-          node,
-          "error",
-          "move-currency",
-          "Moving money between currencies is not supported.",
-        );
-        return { transaction: base, ok: false };
       }
     }
 
@@ -336,56 +577,27 @@ export function evaluate(doc, options = {}) {
         : [{ name: base.envelope, field: "envelope" }];
 
     for (const reference of references) {
-      const envelope = envelopes.get(reference.name);
-      if (!envelope) {
-        pushIssue(
-          node,
-          "error",
-          "unknown-envelope",
-          `Envelope "${reference.name}" is not defined.`,
-          { envelope: reference.name },
-        );
-        return { transaction: base, ok: false };
-      }
       const lifetime = lifetimeAt(reference.name, node.date);
       if (!lifetime) {
-        const earliest = envelope.lifetimes[0];
-        const closed = envelope.lifetimes[envelope.lifetimes.length - 1];
-        const reason =
-          earliest && compareDates(node.date, earliest.startDate) < 0
-            ? `"${reference.name}" is first defined on ${earliest.startDate}.`
-            : closed.endDate && compareDates(node.date, closed.endDate) > 0
-              ? `"${reference.name}" was closed on ${closed.endDate}.`
-              : `"${reference.name}" has no active lifetime on ${node.date}.`;
-        pushIssue(node, "error", "inactive-envelope", reason, {
-          envelope: reference.name,
-        });
-        return { transaction: base, ok: false };
+        const explanation = explainName(reference.name, node.date);
+        return reject("error", explanation.code, explanation.message);
       }
       reference.lifetime = lifetime;
     }
 
     const amount = base.amount;
-    if (verb === "allocate") {
-      const lifetime = references[0].lifetime;
-      addBucket(lifetime.balances, currency, amount);
-      base.deltas.push({ lifetimeId: lifetime.id, currency, minor: amount });
-    } else if (verb === "spend") {
-      const lifetime = references[0].lifetime;
-      addBucket(lifetime.balances, currency, -amount);
-      base.deltas.push({ lifetimeId: lifetime.id, currency, minor: -amount });
-    } else if (verb === "deallocate") {
-      const lifetime = references[0].lifetime;
-      addBucket(lifetime.balances, currency, -amount);
-      base.deltas.push({ lifetimeId: lifetime.id, currency, minor: -amount });
-    } else {
+    if (verb === "move") {
       const [fromRef, toRef] = references;
-      addBucket(fromRef.lifetime.balances, currency, -amount);
-      addBucket(toRef.lifetime.balances, currency, amount);
       base.deltas.push(
-        { lifetimeId: fromRef.lifetime.id, currency, minor: -amount },
-        { lifetimeId: toRef.lifetime.id, currency, minor: amount },
+        { lifetimeId: fromRef.lifetime.id, minor: -amount },
+        { lifetimeId: toRef.lifetime.id, minor: amount },
       );
+    } else {
+      const direction = verb === "allocate" ? amount : -amount;
+      base.deltas.push({
+        lifetimeId: references[0].lifetime.id,
+        minor: direction,
+      });
     }
 
     for (const reference of references) {
@@ -395,23 +607,25 @@ export function evaluate(doc, options = {}) {
   }
 
   for (const date of dates) {
-    const events = moneyNodes.filter((node) => node.date === date);
-    for (const node of events) {
+    for (const node of moneyNodes.filter((item) => item.date === date)) {
       const { transaction, ok } = transactionFor(node);
-      timeline.push({ kind: "event", node, transaction });
       if (ok) transactions.push(transaction);
     }
 
     for (const node of assertionNodes.filter((item) => item.date === date)) {
       const name = positionalValue(node, "envelope");
-      const expected = recordAmount(node, precision, { signed: true });
+      const expected = parseAmountToken(positionalValue(node, "amount"), {
+        precision,
+        allowNegative: true,
+      });
       const lifetime = lifetimeAt(name, date);
       if (!lifetime) {
+        const explanation = explainName(name, date);
         pushIssue(
           node,
           "error",
-          "balance-unknown",
-          `Cannot assert the balance of "${name}" on ${date}: no active lifetime.`,
+          explanation.code,
+          `Cannot assert the balance of "${name}" on ${date}: ${explanation.message}`,
         );
         continue;
       }
@@ -419,7 +633,7 @@ export function evaluate(doc, options = {}) {
         pushIssue(node, "error", "amount", expected.reason);
         continue;
       }
-      const actual = balanceAt(lifetime, date, fileCurrency);
+      const actual = balanceAt(lifetime, date);
       const assertion = {
         line: node.line,
         node,
@@ -427,13 +641,21 @@ export function evaluate(doc, options = {}) {
         envelope: name,
         expected: expected.minor,
         actual,
-        currency: fileCurrency,
         precision,
-        ok: actual === expected.minor,
+        // A figure that depends on records this tool cannot interpret is not
+        // reported as passing or failing.
+        verifiable: !isIncompleteAt(date),
       };
+      assertion.ok = assertion.verifiable && actual === expected.minor;
       assertions.push(assertion);
-      timeline.push({ kind: "assertion", node, assertion });
-      if (!assertion.ok) {
+      if (!assertion.verifiable) {
+        pushIssue(
+          node,
+          "warning",
+          "assertion-unverifiable",
+          `The assertion for "${name}" on ${date} cannot be checked because of unsupported records.`,
+        );
+      } else if (!assertion.ok) {
         pushIssue(
           node,
           "warning",
@@ -444,14 +666,7 @@ export function evaluate(doc, options = {}) {
     }
   }
 
-  for (const node of otherNodes) {
-    if (node.verb === "note" || node.verb === "meta") {
-      timeline.push({ kind: node.verb, node });
-    }
-  }
-
-  // Unknown keywords are only a problem in strict-keys files, but the model
-  // still reports them so the UI can explain preserved extension data.
+  // Unknown keywords are preserved; strict-keys files report undeclared ones.
   for (const node of byDate) {
     if (fileOptions.strictKeys) {
       for (const keyword of unknownKeywords(node, fileOptions)) {
@@ -465,29 +680,44 @@ export function evaluate(doc, options = {}) {
     }
   }
 
-  // Pass 3: closed lifetimes must end at zero, and every lifetime gets its
-  // final balance for reporting.
+  // Closed lifetimes must end at zero, which is only knowable when the records
+  // that could have touched them are all understood.
   for (const envelope of envelopes.values()) {
     for (const lifetime of envelope.lifetimes) {
-      if (lifetime.endDate) {
-        const remaining = balanceAt(lifetime, lifetime.endDate, fileCurrency);
-        if (remaining !== 0) {
-          pushIssue(
-            { line: lifetime.closeLine, raw: "" },
-            "error",
-            "close-balance",
-            `"${envelope.name}" has ${formatAmount(remaining, precision)} ${fileCurrency} left on ${lifetime.endDate}; move or deallocate it before closing.`,
-            { envelope: envelope.name },
-          );
-        }
+      if (!lifetime.endDate) continue;
+      if (isIncompleteAt(lifetime.endDate)) {
+        pushIssue(
+          { line: lifetime.closeLine, raw: "" },
+          "warning",
+          "close-unverifiable",
+          `Cannot verify that "${envelope.name}" ends at zero on ${lifetime.endDate} because of unsupported records.`,
+          { envelope: envelope.name },
+        );
+        continue;
+      }
+      const remaining = balanceAt(lifetime, lifetime.endDate);
+      if (remaining !== 0) {
+        pushIssue(
+          { line: lifetime.closeLine, raw: "" },
+          "error",
+          "close-balance",
+          `"${envelope.name}" has ${formatAmount(remaining, precision)} left on ${lifetime.endDate}; move or deallocate it before closing.`,
+          { envelope: envelope.name },
+        );
       }
     }
   }
 
-  timeline.sort(
-    (a, b) =>
-      compareDates(b.node.date, a.node.date) || b.node.line - a.node.line,
-  );
+  // Standalone prose records, for the activity stream. They never move money.
+  const notes = byDate
+    .filter((node) => node.verb === "note")
+    .map((node) => ({
+      kind: "note",
+      line: node.line,
+      date: node.date,
+      month: node.date.slice(0, 7),
+      text: positionalValue(node, "text"),
+    }));
 
   const eventsByLifetime = new Map();
   for (const transaction of transactions) {
@@ -499,8 +729,15 @@ export function evaluate(doc, options = {}) {
     }
   }
 
-  const views = envelopeOrder.map((name) => {
-    const envelope = envelopes.get(name);
+  // Envelopes named inside unsupported records: a hint for the reader, never a
+  // claim that other envelopes were unaffected.
+  const possiblyAffected = candidateEnvelopeNames(
+    unsupportedRecords,
+    new Set(envelopes.keys()),
+  );
+
+  const views = envelopesInOrder.map((envelope) => {
+    const name = envelope.name;
     const lifetime = envelope.lifetimes[envelope.lifetimes.length - 1];
     const active = lifetime.endDate === null;
     const asOf = active
@@ -509,14 +746,7 @@ export function evaluate(doc, options = {}) {
         : today
       : lifetime.endDate;
     const props = propsAt(lifetime, asOf);
-    const available = balanceAt(lifetime, asOf, fileCurrency);
-    const otherCurrencies = Object.entries(lifetime.balances)
-      .filter(([currency, minor]) => currency !== fileCurrency && minor !== 0)
-      .map(([currency, minor]) => ({
-        currency,
-        minor,
-        precision: currencyPrecision(currency, precision),
-      }));
+    const available = balanceAt(lifetime, asOf);
     const lifetimeEvents = (eventsByLifetime.get(lifetime.id) ?? []).filter(
       (event) => compareDates(event.date, asOf) <= 0,
     );
@@ -525,18 +755,28 @@ export function evaluate(doc, options = {}) {
       name,
       active,
       lifetime,
+      // Name history: the current name plus every name it was known by before.
+      formerNames: envelope.names.slice(0, -1).map((era) => era.name),
+      renamedFrom:
+        envelope.names.length > 1 ? envelope.names.at(-2).name : null,
+      names: envelope.names.map((era) => ({
+        name: era.name,
+        from: era.from,
+        to: era.to,
+      })),
       lifetimeCount: envelope.lifetimes.length,
       startDate: lifetime.startDate,
       endDate: lifetime.endDate,
       asOf,
       budget: props.budget ?? null,
       note: props.note ?? "",
-      extraProps: props.extra ?? {},
+      accumulates: props.accumulates === true,
+      period: props.period ?? null,
+      periodApplied: props.period === undefined,
       available,
-      otherCurrencies,
-      allocated: props.allocated ?? 0,
-      spent: props.spent ?? 0,
       lastActivityDate: lastEvent?.date ?? null,
+      incomplete: isIncompleteAt(asOf),
+      possiblyAffected: possiblyAffected.has(name),
       eventCount: lifetimeEvents.length,
     };
   });
@@ -552,13 +792,18 @@ export function evaluate(doc, options = {}) {
     activeCount: activeViews.length,
     closedCount: views.length - activeViews.length,
     negativeCount: activeViews.filter((view) => view.available < 0).length,
+    incomplete: activeViews.some((view) => view.incomplete),
   };
 
   const model = {
     today,
     options: fileOptions,
     fileCurrency,
+    currencyStatus,
+    // `precision` is what the amounts were parsed at; it is only *verified*
+    // against a currency table when the currency resolved.
     precision,
+    verifiedPrecision: declaredPrecision !== null,
     fileMeta: doc.fileMeta ?? new Map(),
     nodes,
     issues,
@@ -566,15 +811,108 @@ export function evaluate(doc, options = {}) {
     envelopeByName: new Map(views.map((view) => [view.name, view])),
     envelopeModels: envelopes,
     transactions,
+    notes,
     assertions,
-    timeline,
     totals,
-    errors: issues.filter((issue) => issue.severity === "error"),
-    warnings: issues.filter((issue) => issue.severity === "warning"),
+    errors: issues.filter((entry) => entry.severity === "error"),
+    warnings: issues.filter((entry) => entry.severity === "warning"),
+    unsupported: issues.filter((entry) => entry.severity === "unsupported"),
+    incompleteFrom: incompleteFromDate(),
+    unsupportedRecords,
+    renames: [...renames],
+    usedNames: new Set(nameIndex.keys()),
+    possiblyAffectedEnvelopes: possiblyAffected,
   };
 
+  model.currencyReady = currencyStatus === "ok";
   model.month = monthReport(model, today.slice(0, 7));
   return model;
+
+  // ---------------------------------------------------------------------
+  // Helpers that close over the file being evaluated
+  // ---------------------------------------------------------------------
+
+  /**
+   * Earliest date from which results may be wrong:
+   *   null  — nothing is unsupported, every figure is complete
+   *   ""    — the whole file is suspect (unknown version, no currency, an
+   *           unsupported record with no usable date)
+   *   date  — figures observed on or after that date are incomplete
+   */
+  function incompleteFromDate() {
+    if (fileOptions.unsupportedVersion || currencyStatus !== "ok") return "";
+    let earliest = null;
+    for (const record of unsupportedRecords) {
+      if (!record.date) return "";
+      if (earliest === null || compareDates(record.date, earliest) < 0) {
+        earliest = record.date;
+      }
+    }
+    return earliest;
+  }
+
+  /**
+   * True when a figure observed at the end of `date` could be wrong. Balances
+   * are cumulative, so anything dated on or after the first unsupported record
+   * is incomplete; anything strictly before it is unaffected.
+   */
+  function isIncompleteAt(date) {
+    const from = incompleteFromDate();
+    if (from === null) return false;
+    if (from === "") return true;
+    return compareDates(date, from) >= 0;
+  }
+}
+
+/** Reads a boolean keyword value: true/false (and yes/no). */
+function parseBoolean(value) {
+  const text = String(value ?? "")
+    .trim()
+    .toLowerCase();
+  if (text === "true" || text === "yes") return true;
+  if (text === "false" || text === "no") return false;
+  return null;
+}
+
+/**
+ * Envelope names appearing as whole tokens in unsupported records. Used only to
+ * point at the envelopes a reader should double-check.
+ */
+function candidateEnvelopeNames(unsupportedRecords, envelopeNames) {
+  const names = new Set();
+  for (const record of unsupportedRecords) {
+    const { tokens } = tokenize(record.raw);
+    for (const token of tokens) {
+      if (envelopeNames.has(token.value)) names.add(token.value);
+    }
+  }
+  return names;
+}
+
+/** Largest number of decimal places used by amount tokens in the file. */
+function observedPrecision(nodes) {
+  let max = 0;
+  const consider = (text) => {
+    const parts = amountParts(text, { allowNegative: true });
+    if (parts.ok) max = Math.max(max, parts.decimals);
+  };
+  for (const node of nodes) {
+    if (node.kind !== "record") continue;
+    for (const positional of node.positionals) {
+      if (positional.name === "amount") consider(positional.value);
+    }
+    for (const keyword of node.keywords) {
+      if (keyword.key === "budget" && !isCleared(keyword))
+        consider(keyword.value);
+    }
+  }
+  return max;
+}
+
+function andCurrencyMismatch(fileCurrency, eventCurrency) {
+  return fileCurrency
+    ? `This file uses ${fileCurrency} (!options currency=), so an amount cannot be recorded in ${eventCurrency}. The core format has one currency per file and does not convert.`
+    : `This file declares the amount in ${eventCurrency}, but no file currency is declared. Add !options currency=… so amounts can be validated.`;
 }
 
 /** Effective envelope properties at a date, within one lifetime. */
@@ -586,21 +924,21 @@ export function propsAt(lifetime, date) {
   for (const definition of definitions) {
     if (compareDates(definition.date, date) > 0) break;
     for (const [key, value] of Object.entries(definition.props)) {
-      props[key] = value;
+      // A property explicitly cleared with `none` stops being inherited.
+      if (value === null) delete props[key];
+      else props[key] = value;
     }
   }
   return props;
 }
 
 /** Derived available balance of a lifetime at the end of `date`. */
-export function balanceAt(lifetime, date, currency) {
+export function balanceAt(lifetime, date) {
   let total = 0;
   for (const event of lifetime.events ?? []) {
     if (compareDates(event.date, date) > 0) continue;
     for (const delta of event.deltas) {
-      if (delta.lifetimeId === lifetime.id && delta.currency === currency) {
-        total += delta.minor;
-      }
+      if (delta.lifetimeId === lifetime.id) total += delta.minor;
     }
   }
   return total;
@@ -624,6 +962,7 @@ export function monthReport(model, month) {
   const end = monthEnd(month);
   const cutoff = compareDates(end, model.today) > 0 ? model.today : end;
   const [year, monthIndex] = month.split("-").map(Number);
+  const incomplete = isReportIncomplete(model, cutoff);
 
   const rows = [];
   for (const envelope of model.envelopeModels.values()) {
@@ -650,6 +989,10 @@ export function monthReport(model, month) {
       count: 0,
       lastSpendDate: null,
       newLifetime: intersecting.length > 1,
+      incomplete,
+      accumulates: view?.accumulates ?? false,
+      period: view?.period ?? null,
+      periodApplied: view?.periodApplied ?? true,
     };
 
     const budgetLifetime =
@@ -667,12 +1010,11 @@ export function monthReport(model, month) {
           : compareDates(lifetime.startDate, cutoff) > 0
             ? lifetime.startDate
             : cutoff;
-      row.available += balanceAt(lifetime, asOf, model.fileCurrency);
+      row.available += balanceAt(lifetime, asOf);
 
       for (const event of lifetime.events) {
         if (event.month !== month) continue;
         if (compareDates(event.date, cutoff) > 0) continue;
-        if (event.currency !== model.fileCurrency) continue;
         const delta = event.deltas.find(
           (entry) => entry.lifetimeId === lifetime.id,
         );
@@ -695,10 +1037,7 @@ export function monthReport(model, month) {
   }
 
   const transactions = model.transactions.filter(
-    (event) =>
-      event.month === month &&
-      compareDates(event.date, cutoff) <= 0 &&
-      event.currency === model.fileCurrency,
+    (event) => event.month === month && compareDates(event.date, cutoff) <= 0,
   );
   const byAccount = new Map();
   for (const event of transactions) {
@@ -717,6 +1056,7 @@ export function monthReport(model, month) {
     cutoff,
     totalDays: daysInMonth(year, monthIndex),
     dayOfMonth: Number(cutoff.slice(8, 10)),
+    incomplete,
     rows,
     byAccount: [...byAccount.values()].sort((a, b) => b.spent - a.spent),
     totals: {
@@ -731,13 +1071,43 @@ export function monthReport(model, month) {
         rows.filter((row) => row.active && row.budget !== null),
         (row) => row.budget,
       ),
+      // Targets are not all the same kind: a fund's cumulative target is not a
+      // spending allowance for the window, so the two are never summed together.
+      spendingTargets: sumBy(
+        rows.filter(
+          (row) => row.active && row.budget !== null && !row.accumulates,
+        ),
+        (row) => row.budget,
+      ),
+      fundTarget: sumBy(
+        rows.filter(
+          (row) => row.active && row.budget !== null && row.accumulates,
+        ),
+        (row) => row.budget,
+      ),
+      fundBalance: sumBy(
+        rows.filter((row) => row.active && row.accumulates),
+        (row) => row.available,
+      ),
+      fundCount: rows.filter((row) => row.active && row.accumulates).length,
+      unappliedPeriods: rows.filter((row) => row.active && !row.periodApplied)
+        .length,
       count: sumBy(rows, (row) => row.count),
       totalSpent: sumBy(
         transactions.filter((event) => event.verb === "spend"),
         (event) => event.amount,
       ),
+      incomplete,
     },
   };
+}
+
+/** True when a report whose latest observed date is `cutoff` may be wrong. */
+export function isReportIncomplete(model, cutoff) {
+  const from = model.incompleteFrom;
+  if (from === null || from === undefined) return false;
+  if (from === "") return true;
+  return compareDates(cutoff, from) >= 0;
 }
 
 /**
@@ -758,7 +1128,7 @@ export function dailyBalances(model, envelopeName, month) {
     for (const lifetime of envelope.lifetimes) {
       if (compareDates(date, lifetime.startDate) < 0) continue;
       defined = true;
-      total += balanceAt(lifetime, date, model.fileCurrency);
+      total += balanceAt(lifetime, date);
     }
     series.push({ date, minor: defined ? total : null });
   }

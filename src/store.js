@@ -7,6 +7,7 @@
  */
 import { computed, signal } from "@preact/signals";
 import {
+  FORMAT_VERSION,
   createRecord,
   parseDocument,
   serializeNode,
@@ -15,6 +16,7 @@ import {
 import {
   appendLine,
   deleteLine,
+  ensureHeader,
   insertLine,
   replaceLine,
   sortRecords,
@@ -22,7 +24,7 @@ import {
 } from "./docText.js";
 import { todayISO } from "./dates.js";
 import { evaluate, monthReport } from "./model.js";
-import { formatAmount } from "./money.js";
+import { formatAmount, formatMoney } from "./money.js";
 import {
   DEFAULT_FILE_NAME,
   isServerKey,
@@ -36,6 +38,7 @@ import {
   serverKey,
 } from "./localDocs.js";
 import { loadLastList, saveLastList } from "./lastList.js";
+import { buildAllocationLines, totalOf } from "./allocation.js";
 import { recordOperation } from "./lineHistory.js";
 import {
   classifyRemoteContent,
@@ -51,6 +54,7 @@ export const STORAGE_KEYS = {
   queue: "budget-txt-web.pending-sync",
   etags: "budget-txt-web.server-etags",
   history: "budget-txt-web.line-history",
+  exportReminder: "budget-txt-web.export-reminder",
 };
 
 const EMPTY_SETTINGS = {
@@ -96,6 +100,17 @@ export const view = signal("envelopes");
 export const month = signal(todayISO().slice(0, 7));
 export const dialog = signal(null);
 export const undoEntry = signal(null);
+/** Per-file record of "we already told the user to export this". */
+export const exportReminders = signal({});
+
+/**
+ * Content for a brand-new document: the writer profile says generated files
+ * declare their format version, so the app's own files say what grammar they
+ * are written in.
+ */
+export function newDocumentContent() {
+  return ensureHeader("", { version: FORMAT_VERSION, currency: "" });
+}
 
 export const currentContent = computed(
   () => documents.value[currentKey.value] ?? "",
@@ -145,6 +160,9 @@ export function boot() {
   lineHistory.value = storage
     ? loadJson(storage, STORAGE_KEYS.history, {})
     : {};
+  exportReminders.value = storage
+    ? loadJson(storage, STORAGE_KEYS.exportReminder, {})
+    : {};
 
   const keys = Object.keys(documents.value);
   const remembered = storage ? loadLastList(storage, "") : "";
@@ -157,7 +175,7 @@ export function boot() {
   if (key) {
     currentKey.value = key;
   } else {
-    documents.value = { [localKey(DEFAULT_FILE_NAME)]: "" };
+    documents.value = { [localKey(DEFAULT_FILE_NAME)]: newDocumentContent() };
     currentKey.value = localKey(DEFAULT_FILE_NAME);
     persistDocuments(documents.value);
   }
@@ -195,15 +213,16 @@ function persistAuxiliary() {
 
 let noticeTimer = null;
 let noticeSequence = 0;
+let reminderTimer = null;
 
 /** One message channel for the whole app; newer messages replace older ones. */
 export function announce(
   message,
-  { kind = "info", timeout = 6000, action = null } = {},
+  { kind = "info", timeout = 6000, action = null, onDismiss = null } = {},
 ) {
   noticeSequence += 1;
   const id = noticeSequence;
-  notice.value = { id, message, kind, action };
+  notice.value = { id, message, kind, action, onDismiss };
   if (noticeTimer) clearTimeout(noticeTimer);
   if (timeout > 0) {
     noticeTimer = setTimeout(() => {
@@ -214,8 +233,10 @@ export function announce(
 }
 
 export function dismissNotice() {
+  const pending = notice.value?.onDismiss;
   notice.value = null;
   if (noticeTimer) clearTimeout(noticeTimer);
+  if (typeof pending === "function") pending();
 }
 
 // ---------------------------------------------------------------------------
@@ -289,7 +310,12 @@ export function editCurrent(mutate, label) {
 }
 
 export function addRecord(node, label) {
-  return editCurrent((content) => insertRecordInto(content, node), label);
+  const changed = editCurrent(
+    (content) => insertRecordInto(content, node),
+    label,
+  );
+  if (changed) maybeRemindToExport();
+  return changed;
 }
 
 export function updateRecord(lineIndex, node, label) {
@@ -353,7 +379,7 @@ export function createLocalFile(rawName) {
     announce(`A file named ${name} already exists.`, { kind: "error" });
     return null;
   }
-  setContent(key, "", { label: "", undoable: false });
+  setContent(key, newDocumentContent(), { label: "", undoable: false });
   selectFile(key);
   announce(`Created ${name}.`, { kind: "info", timeout: 3000 });
   return key;
@@ -413,17 +439,59 @@ export function importText(rawName, content) {
 // Envelope and record helpers
 // ---------------------------------------------------------------------------
 
-/** Defines an envelope (or changes its budget) from today. */
-export function defineEnvelope(name, { budgetMinor = null, note = "" } = {}) {
+/**
+ * Defines an envelope, changes its budget or note, or clears either.
+ *
+ * Clearing writes the unquoted `none` sentinel, which stops the previous value
+ * from being inherited; omitting a property keeps inheriting it.
+ */
+export function defineEnvelope(
+  name,
+  {
+    budgetMinor = null,
+    clearBudget = false,
+    note = "",
+    clearNote = false,
+    accumulates = null,
+    formerly = "",
+  } = {},
+) {
   const values = { envelope: name };
-  if (budgetMinor !== null && budgetMinor !== undefined && budgetMinor !== "") {
+  const cleared = [];
+  if (clearBudget) {
+    cleared.push("budget");
+  } else if (
+    budgetMinor !== null &&
+    budgetMinor !== undefined &&
+    budgetMinor !== ""
+  ) {
     const minor = Math.round(Number(budgetMinor));
     if (!Number.isFinite(minor)) return false;
     values.budget = formatAmount(minor, currentModel.value.precision);
   }
-  if (note) values.note = note;
-  const node = createRecord({ date: today.value, verb: "envelope", values });
-  return addRecord(node, `Defined envelope ${name}`);
+  if (clearNote) cleared.push("note");
+  else if (note) values.note = note;
+  if (accumulates !== null) {
+    values.accumulates = accumulates ? "true" : "false";
+  }
+  // A rename rides along with the other changes: one dated definition line.
+  if (formerly) values.formerly = formerly;
+  const node = createRecord({
+    date: today.value,
+    verb: "envelope",
+    values,
+    cleared,
+  });
+  const changed = [
+    cleared.length > 0 ? `cleared ${cleared.join(" and ")}` : "",
+    values.budget ? `budget ${values.budget}` : "",
+  ]
+    .filter(Boolean)
+    .join(", ");
+  return addRecord(
+    node,
+    `Updated envelope ${name}${changed ? ` (${changed})` : ""}`,
+  );
 }
 
 export function closeEnvelope(name, { deallocateRemaining = false } = {}) {
@@ -455,6 +523,21 @@ export function closeEnvelope(name, { deallocateRemaining = false } = {}) {
     `Closed envelope ${name}`,
   );
 }
+
+/**
+ * Every name an envelope used to have, mapped to the name it has now, so typing
+ * an old name still resolves (and the file gets the current one).
+ */
+export const envelopeAliases = computed(() => {
+  const direct = {};
+  for (const rename of currentModel.value.renames) {
+    direct[rename.from] = rename.to;
+  }
+  const resolve = (name) => (direct[name] ? resolve(direct[name]) : name);
+  return Object.fromEntries(
+    Object.keys(direct).map((name) => [name, resolve(name)]),
+  );
+});
 
 /** Envelope names for autocompletion: active envelopes first. */
 export const envelopeNames = computed(() =>
@@ -795,6 +878,8 @@ export async function resolveConflict(key, { use, content } = {}) {
   await drainQueue();
 }
 
+const EXPORT_REMINDER_THRESHOLD = 20;
+
 export function countLines(text) {
   return splitLines(text).filter((line) => line.trim()).length;
 }
@@ -805,7 +890,20 @@ export function countLines(text) {
  */
 export function setFileOption(option, value) {
   return editCurrent((content) => {
-    const nodes = parseDocument(content).nodes;
+    // Canonical files declare their format version; add it while we are writing
+    // options anyway, so the file says which grammar it is written in.
+    let source = content;
+    const hasVersion = parseDocument(source).nodes.some(
+      (node) =>
+        node.kind === "declaration" &&
+        node.name === "!options" &&
+        node.keywords.some((keyword) => keyword.key === "version"),
+    );
+    if (!hasVersion && option !== "version") {
+      source = ensureHeader(source, { version: FORMAT_VERSION, currency: "" });
+    }
+
+    const nodes = parseDocument(source).nodes;
     const declaration = nodes.find(
       (node) =>
         node.kind === "declaration" &&
@@ -814,17 +912,119 @@ export function setFileOption(option, value) {
     );
     if (declaration) {
       const updated = setKeyword(declaration, option, value);
-      return replaceLine(content, declaration.line, serializeNode(updated));
+      return replaceLine(source, declaration.line, serializeNode(updated));
     }
     const lastOptions = [...nodes]
       .reverse()
       .find((node) => node.kind === "declaration" && node.name === "!options");
     const line = `!options ${option}=${value}`;
     if (lastOptions) {
-      return insertLine(content, lastOptions.line + 1, line);
+      return insertLine(source, lastOptions.line + 1, line);
     }
-    return insertLine(content, 0, line);
+    return insertLine(source, 0, line);
   }, `Set ${option}=${value}`);
+}
+
+/**
+ * Writes a distribution as one undoable edit: an `allocate` line per envelope,
+ * plus a standalone note when several allocations share one explanation.
+ */
+export function allocateMany(date, entries, { note = "" } = {}) {
+  const model = currentModel.value;
+  if (!model.currencyReady) return false;
+  const lines = buildAllocationLines({
+    date,
+    entries,
+    precision: model.precision,
+    note,
+  });
+  if (lines.length === 0) return false;
+  const total = totalOf(entries);
+  const count = entries.filter((entry) => Math.round(entry.minor) > 0).length;
+  const label = `Allocated ${formatMoney(total, model.precision, model.fileCurrency)} across ${count} envelope${count === 1 ? "" : "s"}`;
+  const changed = editCurrent(
+    (content) =>
+      lines.reduce((current, line) => appendLine(current, line), content),
+    label,
+  );
+  if (changed) maybeRemindToExport();
+  return changed;
+}
+
+/** Records that a file has been exported (so the app stops reminding). */
+function markExported(key) {
+  if (!key) return;
+  exportReminders.value = { ...exportReminders.value, [key]: "exported" };
+  if (storage)
+    saveJson(storage, STORAGE_KEYS.exportReminder, exportReminders.value);
+}
+
+export function dismissExportReminder(key = currentKey.value) {
+  if (!key) return;
+  exportReminders.value = { ...exportReminders.value, [key]: "dismissed" };
+  if (storage)
+    saveJson(storage, STORAGE_KEYS.exportReminder, exportReminders.value);
+}
+
+/** Downloads the given document as a .txt file. */
+export function exportFileContent(key = currentKey.value) {
+  const content = documents.value[key] ?? "";
+  const { path } = parseFileKey(key);
+  const name = path || DEFAULT_FILE_NAME;
+  if (
+    typeof document === "undefined" ||
+    typeof URL?.createObjectURL !== "function"
+  ) {
+    return false;
+  }
+  const blob = new Blob([content], { type: "text/plain;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = name;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
+  markExported(key);
+  announce(`Exported ${name}.`, { kind: "success", timeout: 3000 });
+  return true;
+}
+
+/**
+ * Local files live only in this browser, so once one holds real content and has
+ * never been exported, say so once — permanently, until acted on — rather than
+ * waiting for a cleared cache to make the point.
+ */
+export function maybeRemindToExport() {
+  const key = currentKey.value;
+  if (!key || isServerKey(key)) return false;
+  if (exportReminders.value[key]) return false;
+  if (countLines(documents.value[key] ?? "") < EXPORT_REMINDER_THRESHOLD)
+    return false;
+  if (notice.value?.action?.type === "export") return false;
+  // Recording a transaction announces its own confirmation, which would
+  // immediately replace this reminder. Wait for the channel to clear instead of
+  // talking over it (at most one pending retry).
+  if (notice.value) {
+    if (!reminderTimer) {
+      reminderTimer = setTimeout(() => {
+        reminderTimer = null;
+        maybeRemindToExport();
+      }, 1500);
+    }
+    return false;
+  }
+  announce(
+    "This budget exists only in this browser. Export a copy so clearing site data cannot lose it.",
+    {
+      kind: "warning",
+      timeout: 0,
+      action: { type: "export", label: "Export" },
+      onDismiss: () => dismissExportReminder(key),
+    },
+  );
+  return true;
 }
 
 /** Replaces the current document with the built-in example budget. */

@@ -1,6 +1,8 @@
 /**
  * A small, realistic example budget generated relative to today, used by the
  * "Load example" action so the empty state is not a dead end.
+ *
+ * It is written in the canonical subject-first style the app itself writes.
  */
 import { daysInMonth, monthStart, todayISO } from "./dates.js";
 
@@ -27,14 +29,27 @@ export function sampleBudget(today = todayISO()) {
   const recent = (offset, margin = 1) =>
     Math.max(1, Math.min(todayDay - offset, daysInThisMonth - margin));
 
+  // Spending budgets are compared against a window; the two funds below
+  // accumulate (`accumulates=true`), so they are compared against their balance.
   const envelopes = [
-    ["rent", 1650],
-    ["groceries", 700],
-    ["dining", 180],
-    ["transport", 120],
-    ["utilities", 160],
-    ["savings", 400],
-    ["fun", 100],
+    { name: "rent", budget: "1650.00", allocate: "1650.00" },
+    { name: "groceries", budget: "700.00", allocate: "700.00" },
+    { name: "dining", budget: "180.00", allocate: "180.00" },
+    { name: "transport", budget: "120.00", allocate: "120.00" },
+    { name: "utilities", budget: "160.00", allocate: "160.00" },
+    { name: "fun", budget: "100.00", allocate: "100.00" },
+    {
+      name: "savings",
+      budget: "2000.00",
+      allocate: "400.00",
+      accumulates: "true",
+    },
+    {
+      name: "car-repairs",
+      budget: "900.00",
+      allocate: "150.00",
+      accumulates: "true",
+    },
   ];
 
   const lines = [
@@ -45,50 +60,59 @@ export function sampleBudget(today = todayISO()) {
     "",
   ];
 
-  for (const [name, budget] of envelopes) {
-    lines.push(`${monthStart(previous)} envelope ${name} budget=${budget}`);
+  for (const envelope of envelopes) {
+    lines.push(
+      `${monthStart(previous)} envelope ${envelope.name} budget=${envelope.budget}${
+        envelope.accumulates ? ` accumulates=${envelope.accumulates}` : ""
+      }`,
+    );
   }
   lines.push("");
 
-  for (const [name, budget] of envelopes) {
-    lines.push(`${monthStart(previous)} allocate ${budget} ${name}`);
+  for (const envelope of envelopes) {
+    lines.push(
+      `${monthStart(previous)} allocate ${envelope.name} ${envelope.allocate}`,
+    );
   }
   lines.push("");
 
   lines.push(
-    `${dayOf(previous, 1)} spend 1650 rent account=checking`,
-    `${dayOf(previous, 9)} spend 212.40 groceries account=visa merchant="Whole Foods Market"`,
-    `${dayOf(previous, 14)} spend 96.20 dining account=visa merchant="Corner Cafe"`,
-    `${dayOf(previous, 20)} spend 84.00 transport account=visa merchant="Metro card"`,
-    `${dayOf(previous, 24)} spend 148.10 utilities account=checking merchant="City Power"`,
+    `${dayOf(previous, 1)} spend rent 1650.00 account=checking`,
+    `${dayOf(previous, 9)} spend groceries 212.40 account=visa merchant="Whole Foods Market"`,
+    `${dayOf(previous, 14)} spend dining 96.20 account=visa merchant="Corner Cafe"`,
+    `${dayOf(previous, 20)} spend transport 84.00 account=visa merchant="Metro card"`,
+    `${dayOf(previous, 24)} spend utilities 148.10 account=checking merchant="City Power"`,
+    `${dayOf(previous, 26)} note End of month: rolled $182.00 of dining money into groceries`,
     "",
   );
 
   // The current month: a redefined budget, fresh allocations, some spending.
   lines.push(
-    `${monthStart(month)} envelope groceries budget=750 note="Costs crept up in the autumn"`,
-    `${monthStart(month)} allocate 1650 rent`,
-    `${monthStart(month)} allocate 750 groceries`,
-    `${monthStart(month)} allocate 180 dining`,
-    `${monthStart(month)} allocate 120 transport`,
-    `${monthStart(month)} allocate 160 utilities`,
-    `${monthStart(month)} allocate 400 savings`,
-    `${monthStart(month)} allocate 100 fun`,
-    `${dayOf(month, recent(20))} spend 1650 rent account=checking`,
+    `${monthStart(month)} envelope groceries budget=750.00 note="Costs crept up in the autumn"`,
+    `${monthStart(month)} allocate rent 1650.00`,
+    `${monthStart(month)} allocate groceries 750.00`,
+    `${monthStart(month)} allocate dining 180.00`,
+    `${monthStart(month)} allocate transport 120.00`,
+    `${monthStart(month)} allocate utilities 160.00`,
+    `${monthStart(month)} allocate savings 400.00`,
+    `${monthStart(month)} allocate fun 100.00`,
+    `${monthStart(month)} allocate car-repairs 150.00`,
+    `${dayOf(month, recent(20))} spend rent 1650.00 account=checking`,
     "",
   );
 
   if (todayDay > 3) {
     lines.push(
-      `${dayOf(month, recent(2))} spend 63.42 groceries account=visa merchant="Whole Foods Market"`,
-      `${dayOf(month, recent(4))} spend 27.18 dining account=visa merchant="Noodle Bar"`,
-      `${dayOf(month, recent(6))} move 50 groceries dining note="Dinner out with friends"`,
+      `${dayOf(month, recent(2))} spend groceries 63.42 account=visa merchant="Whole Foods Market"`,
+      `${dayOf(month, recent(4))} spend dining 27.18 account=visa merchant="Noodle Bar"`,
+      `${dayOf(month, recent(6))} move groceries dining 50.00 note="Dinner out with friends"`,
+      `${dayOf(month, recent(8))} spend car-repairs 95.00 account=visa merchant="Auto shop" note="Funded from the car fund"`,
     );
   }
 
   lines.push(
     "",
-    `${today} note "Example budget. Undo it or replace it with your own."`,
+    `${today} note Example budget. Undo it or replace it with your own.`,
     "",
   );
   return lines.join("\n");

@@ -24,6 +24,9 @@ export function EnvelopeDialog({ payload }) {
       : "",
   );
   const [note, setNote] = useState(editing?.note ?? "");
+  const [clearBudget, setClearBudget] = useState(false);
+  const [clearNote, setClearNote] = useState(false);
+  const [accumulates, setAccumulates] = useState(Boolean(editing?.accumulates));
   const [alsoAllocate, setAlsoAllocate] = useState(!editing);
   const [allocateAmount, setAllocateAmount] = useState(
     editing?.budget != null
@@ -38,7 +41,8 @@ export function EnvelopeDialog({ payload }) {
 
   function save(event) {
     event?.preventDefault();
-    const targetName = editing ? editing.name : name.trim();
+    // The name field is prefilled when editing, so a change here is a rename.
+    const targetName = name.trim();
     if (!targetName) {
       setError("Give the envelope a name.");
       return;
@@ -52,9 +56,27 @@ export function EnvelopeDialog({ payload }) {
       setError(`An active envelope called "${targetName}" already exists.`);
       return;
     }
+    if (editing && targetName !== editing.name) {
+      if (!editing.active) {
+        setError(
+          "A closed envelope cannot be renamed; define a new envelope instead.",
+        );
+        return;
+      }
+      if (envelopeNames.value.includes(targetName)) {
+        setError(`An active envelope called "${targetName}" already exists.`);
+        return;
+      }
+      if (model.usedNames.has(targetName)) {
+        setError(
+          `"${targetName}" was used before; a rename cannot reuse a name, so one name never means two envelopes.`,
+        );
+        return;
+      }
+    }
 
     const parsedBudget =
-      budget.trim() === ""
+      clearBudget || budget.trim() === ""
         ? { ok: true, minor: null }
         : parseLooseAmount(budget, {
             precision: model.precision,
@@ -67,23 +89,36 @@ export function EnvelopeDialog({ payload }) {
 
     if (editing) {
       const changes = {};
-      if (
+      if (clearBudget && editing.budget !== null) {
+        changes.clearBudget = true;
+      } else if (
+        !clearBudget &&
         parsedBudget.minor !== null &&
         parsedBudget.minor !== editing.budget
       ) {
         changes.budgetMinor = parsedBudget.minor;
       }
-      if (note !== editing.note) changes.note = note;
+      if (clearNote && editing.note) changes.clearNote = true;
+      else if (!clearNote && note !== editing.note) changes.note = note;
+      if (accumulates !== Boolean(editing.accumulates)) {
+        changes.accumulates = accumulates;
+      }
+      if (targetName !== editing.name) changes.formerly = editing.name;
       if (Object.keys(changes).length === 0) {
         dialog.value = null;
         return;
       }
-      defineEnvelope(editing.name, changes);
-      announce(`${displayName(editing.name)} updated from ${model.today}.`, {
-        kind: "success",
-        timeout: 4000,
-        action: { label: "Undo", type: "undo" },
-      });
+      defineEnvelope(targetName, changes);
+      announce(
+        changes.formerly
+          ? `${displayName(editing.name)} renamed to ${displayName(targetName)} from ${model.today}.`
+          : `${displayName(editing.name)} updated from ${model.today}.`,
+        {
+          kind: "success",
+          timeout: 4000,
+          action: { label: "Undo", type: "undo" },
+        },
+      );
       dialog.value = null;
       return;
     }
@@ -100,6 +135,7 @@ export function EnvelopeDialog({ payload }) {
               ? { budget: formatAmount(parsedBudget.minor, model.precision) }
               : {}),
             ...(note.trim() ? { note: note.trim() } : {}),
+            ...(accumulates ? { accumulates: "true" } : {}),
           },
         }),
       ),
@@ -230,7 +266,7 @@ export function EnvelopeDialog({ payload }) {
       subtitle={
         editing
           ? "Changes apply from today; earlier months keep their values"
-          : "Envelopes are defined by name and hold a target and a balance"
+          : "Envelopes are defined by name and hold a budget and a balance"
       }
       onClose={() => (dialog.value = null)}
       footer={
@@ -265,12 +301,16 @@ export function EnvelopeDialog({ payload }) {
       <form id="envelope-form" class="form-grid" onSubmit={save}>
         <Field
           label="Name"
-          hint="Lowercase words joined by hyphens, for example car-repairs"
+          hint={
+            editing?.active
+              ? "Renaming writes one definition line; the balance, properties and history stay with the envelope."
+              : "Lowercase words joined by hyphens, for example car-repairs"
+          }
         >
           <input
             type="text"
             value={name}
-            disabled={Boolean(editing)}
+            disabled={Boolean(editing) && !editing?.active}
             placeholder="groceries"
             spellcheck={false}
             onInput={(event) => {
@@ -281,8 +321,8 @@ export function EnvelopeDialog({ payload }) {
         </Field>
 
         <Field
-          label={`Budget target (${model.fileCurrency || "no currency"})`}
-          hint="A monthly target is a convention. Targets never move money by themselves."
+          label={`Budget (${model.fileCurrency || "no currency"})`}
+          hint="The file gives a budget no period, so this app compares it against the window you pick (a calendar month for now). A budget never moves money by itself."
         >
           <input
             type="text"
@@ -297,6 +337,33 @@ export function EnvelopeDialog({ payload }) {
           />
         </Field>
 
+        <Field
+          label="Budget type"
+          hint="A spending budget is compared against the window shown; a fund accumulates, so its balance is compared against the budget instead."
+        >
+          <select
+            value={accumulates ? "true" : "false"}
+            onChange={(event) =>
+              setAccumulates(event.currentTarget.value === "true")
+            }
+          >
+            <option value="false">
+              Spending budget (compared in the window)
+            </option>
+            <option value="true">
+              Cumulative fund (compared against the balance)
+            </option>
+          </select>
+        </Field>
+
+        {editing?.period ? (
+          <p class="form-error">
+            This file also declares <code>period={editing.period}</code>, which
+            is reserved for the period extension. It is kept as written and not
+            applied; the comparison shown is monthly.
+          </p>
+        ) : null}
+
         <Field label="Note" hint="Optional; stored in the definition">
           <input
             type="text"
@@ -305,6 +372,33 @@ export function EnvelopeDialog({ payload }) {
             onInput={(event) => setNote(event.currentTarget.value)}
           />
         </Field>
+
+        {editing ? (
+          <>
+            <label class="toggle">
+              <input
+                type="checkbox"
+                checked={clearBudget}
+                onChange={(event) =>
+                  setClearBudget(event.currentTarget.checked)
+                }
+              />
+              <span>
+                Remove the budget (writes <code>budget=none</code>)
+              </span>
+            </label>
+            <label class="toggle">
+              <input
+                type="checkbox"
+                checked={clearNote}
+                onChange={(event) => setClearNote(event.currentTarget.checked)}
+              />
+              <span>
+                Clear the note (writes <code>note=none</code>)
+              </span>
+            </label>
+          </>
+        ) : null}
 
         {isNew ? (
           <>

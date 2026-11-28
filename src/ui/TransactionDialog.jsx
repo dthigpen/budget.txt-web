@@ -125,6 +125,12 @@ export function TransactionDialog({ payload }) {
   const currency = model.fileCurrency;
 
   function buildNode() {
+    if (!model.currencyReady) {
+      return {
+        error:
+          "This file has no usable currency, so amounts cannot be validated. Set one in Files & settings → Budget options.",
+      };
+    }
     const parsed = parseLooseAmount(amount, {
       precision: model.precision,
       allowNegative: false,
@@ -315,20 +321,6 @@ export function TransactionDialog({ payload }) {
           />
         </Field>
 
-        <Field label={`Amount (${currency || "no currency"})`}>
-          <input
-            type="text"
-            inputmode="decimal"
-            value={amount}
-            placeholder="0.00"
-            required
-            onInput={(event) => {
-              setAmount(event.currentTarget.value);
-              setError("");
-            }}
-          />
-        </Field>
-
         {verb === "move" ? (
           <>
             <Field label="From envelope">
@@ -376,6 +368,20 @@ export function TransactionDialog({ payload }) {
             </select>
           </Field>
         )}
+
+        <Field label={`Amount (${currency || "no currency"})`}>
+          <input
+            type="text"
+            inputmode="decimal"
+            value={amount}
+            placeholder="0.00"
+            required
+            onInput={(event) => {
+              setAmount(event.currentTarget.value);
+              setError("");
+            }}
+          />
+        </Field>
 
         {verb === "spend" ? (
           <>

@@ -37,11 +37,26 @@ export function Money({
   );
 }
 
-export function Progress({ value, max, tone = "sage", label = "" }) {
+export function Progress({
+  value,
+  max,
+  tone = "sage",
+  label = "",
+  variant = "spending",
+}) {
   const safeMax = max && max > 0 ? max : 0;
   const ratio = safeMax ? Math.max(0, Math.min(1.5, value / safeMax)) : 0;
   const percent = Math.round(Math.min(1, ratio) * 100);
-  const state = ratio > 1 ? "over" : ratio >= 0.9 ? "near" : "fine";
+  // A "spending" bar warns as it approaches the target; a "funding" bar is
+  // progress towards a goal, so reaching 100% is success, not a warning.
+  const state =
+    variant === "funding"
+      ? "fine"
+      : ratio > 1
+        ? "over"
+        : ratio >= 0.9
+          ? "near"
+          : "fine";
   return (
     <div
       class={`progress progress-${state} tone-${tone}`}

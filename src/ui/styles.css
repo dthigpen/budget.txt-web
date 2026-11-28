@@ -978,8 +978,9 @@ textarea::placeholder {
 
 .envelope-card-top {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 4px 6px;
 }
 
 .envelope-name {
@@ -1006,8 +1007,9 @@ textarea::placeholder {
 
 .envelope-card-meta {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
-  gap: 8px;
+  gap: 2px 8px;
   font-size: 11.5px;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
@@ -2236,4 +2238,270 @@ textarea::placeholder {
 
 .detail-amount .money {
   white-space: nowrap;
+}
+
+.issue-unsupported .issue-target {
+  color: var(--amber);
+}
+
+.notice-warning {
+  border-color: color-mix(in srgb, var(--amber) 45%, var(--line));
+}
+
+/* ==========================================================================
+   Add money / distribute
+   ========================================================================== */
+
+.distribute-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.distribute-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line);
+}
+
+.distribute-total {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 180px;
+}
+
+.distribute-total input {
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
+.distribute-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.distribute-row {
+  display: grid;
+  grid-template-columns: minmax(96px, 1fr) minmax(150px, 1.4fr) 90px 110px auto;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--card);
+}
+
+.distribute-row.is-invalid {
+  border-color: color-mix(in srgb, var(--red) 45%, var(--line));
+  background: var(--red-wash);
+}
+
+.distribute-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 550;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tone-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--tone);
+  flex-shrink: 0;
+}
+
+.distribute-facts {
+  font-size: 11.5px;
+  color: var(--ink-soft);
+  font-variant-numeric: tabular-nums;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.distribute-progress-spacer {
+  display: block;
+}
+
+.distribute-amount {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  padding: 5px 8px;
+}
+
+.distribute-summary {
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ==========================================================================
+   Notes in the activity list, and the help panel
+   ========================================================================== */
+
+.verb-note {
+  color: var(--blue);
+}
+
+.activity-row-note {
+  background: color-mix(in srgb, var(--blue-wash) 45%, var(--card));
+  border-style: dashed;
+}
+
+.activity-note-text {
+  font-size: 13px;
+  color: var(--ink-soft);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.filter-add-note {
+  margin-left: auto;
+}
+
+.help {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+.help h3 {
+  font-size: 12px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+
+.help p + p {
+  margin-top: 8px;
+}
+
+.help ul {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.help code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--paper-2);
+}
+
+.help pre {
+  margin: 8px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--paper-2);
+  overflow-x: auto;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.help pre code {
+  background: none;
+  padding: 0;
+}
+
+.help-keys {
+  list-style: none;
+  padding-left: 0;
+}
+
+.help-keys li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Larger hit areas for the row actions on touch screens. */
+@media (max-width: 640px) {
+  .activity-row .icon-button,
+  .mini-event + .icon-button {
+    width: 34px;
+    height: 34px;
+    font-size: 17px;
+  }
+
+  .modal-footer .button {
+    flex: 1 1 auto;
+  }
+
+  .distribute-row {
+    grid-template-columns: minmax(0, 1fr) 96px auto;
+    grid-template-areas:
+      "name amount fill"
+      "facts facts facts"
+      "progress progress progress";
+    row-gap: 3px;
+  }
+
+  .distribute-name {
+    grid-area: name;
+  }
+
+  .distribute-facts {
+    grid-area: facts;
+    white-space: normal;
+  }
+
+  .distribute-row .progress,
+  .distribute-progress-spacer {
+    grid-area: progress;
+  }
+
+  .distribute-amount {
+    grid-area: amount;
+  }
+
+  .distribute-row .button {
+    grid-area: fill;
+  }
+}
+
+/* Icon buttons are a little larger everywhere for pointer accuracy. */
+.icon-button {
+  width: 30px;
+  height: 30px;
+}
+
+.view-caption {
+  font-size: 12.5px;
+  color: var(--muted);
+  max-width: 78ch;
+}
+
+.view-caption strong {
+  color: var(--ink-soft);
+}
+
+.rename-tag {
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.name-history {
+  padding-bottom: 6px;
+  border-bottom: 1px dashed var(--line);
 }

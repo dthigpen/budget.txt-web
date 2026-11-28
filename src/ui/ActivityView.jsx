@@ -4,6 +4,16 @@ import { formatMoney } from "../money.js";
 import { announce, currentModel, dialog, removeRecord } from "../store.js";
 import { EmptyState, EnvelopeChip, Money, displayName } from "./bits.jsx";
 
+/** The rename that happened after a record was written, if any. */
+function renameAfter(model, name, date) {
+  if (!name) return null;
+  return (
+    (model.renames ?? []).find(
+      (entry) => entry.from === name && entry.date > date,
+    ) ?? null
+  );
+}
+
 const VERB_LABELS = {
   spend: "Spent",
   allocate: "Allocated",
@@ -31,7 +41,7 @@ export function ActivityView() {
     return [...seen].sort((a, b) => a.localeCompare(b));
   }, [model.transactions]);
 
-  const events = useMemo(() => {
+  const moneyEvents = useMemo(() => {
     const needle = search.trim().toLowerCase();
     return [...model.transactions]
       .filter((event) => {
@@ -64,19 +74,38 @@ export function ActivityView() {
       );
   }, [model.transactions, period, envelopeFilter, accountFilter, search]);
 
+  const notes = useMemo(() => {
+    // A note has no envelope or account, so those filters exclude it by design.
+    if (envelopeFilter || accountFilter) return [];
+    const needle = search.trim().toLowerCase();
+    return (model.notes ?? []).filter((note) => {
+      if (period !== "all" && note.month !== period) return false;
+      if (needle && !note.text.toLowerCase().includes(needle)) return false;
+      return true;
+    });
+  }, [model.notes, period, envelopeFilter, accountFilter, search]);
+
+  const entries = useMemo(
+    () =>
+      [...moneyEvents, ...notes].sort((a, b) =>
+        a.date < b.date ? 1 : a.date > b.date ? -1 : b.line - a.line,
+      ),
+    [moneyEvents, notes],
+  );
+
   const grouped = useMemo(() => {
     const groups = [];
-    for (const event of events) {
+    for (const entry of entries) {
       const last = groups[groups.length - 1];
-      if (last && last.date === event.date) last.events.push(event);
-      else groups.push({ date: event.date, events: [event] });
+      if (last && last.date === entry.date) last.entries.push(entry);
+      else groups.push({ date: entry.date, entries: [entry] });
     }
     return groups;
-  }, [events]);
+  }, [entries]);
 
   const totals = useMemo(() => {
     const result = { spend: 0, allocate: 0, deallocate: 0, net: 0 };
-    for (const event of events) {
+    for (const event of moneyEvents) {
       if (event.verb === "spend") result.spend += event.amount;
       else if (event.verb === "allocate") result.allocate += event.amount;
       else if (event.verb === "deallocate") result.deallocate += event.amount;
@@ -84,7 +113,7 @@ export function ActivityView() {
       result.net += delta;
     }
     return result;
-  }, [events]);
+  }, [moneyEvents]);
 
   function removeEvent(event) {
     removeRecord(
@@ -99,13 +128,13 @@ export function ActivityView() {
     );
   }
 
-  /** Net change to envelopes in a day, ignoring internal moves. */
-  function dayNet(eventsInDay) {
-    return eventsInDay.reduce(
-      (sum, event) =>
-        event.verb === "move"
+  /** Net change to envelopes in a day, ignoring internal moves and notes. */
+  function dayNet(entriesInDay) {
+    return entriesInDay.reduce(
+      (sum, entry) =>
+        entry.kind === "note" || entry.verb === "move"
           ? sum
-          : sum + event.deltas.reduce((total, delta) => total + delta.minor, 0),
+          : sum + entry.deltas.reduce((total, delta) => total + delta.minor, 0),
       0,
     );
   }
@@ -159,6 +188,14 @@ export function ActivityView() {
           </select>
         </label>
 
+        <button
+          type="button"
+          class="button button-secondary small filter-add-note"
+          onClick={() => (dialog.value = { type: "note" })}
+        >
+          Add note
+        </button>
+
         <label class="filter filter-search">
           <span class="visually-hidden">Search transactions</span>
           <input
@@ -170,7 +207,7 @@ export function ActivityView() {
         </label>
       </div>
 
-      {model.transactions.length === 0 ? (
+      {model.transactions.length === 0 && (model.notes ?? []).length === 0 ? (
         <EmptyState title="Nothing recorded yet">
           <p>
             Record spending with the quick entry bar above, for example{" "}
@@ -187,91 +224,149 @@ export function ActivityView() {
             <div class="activity-day" key={group.date}>
               <div class="activity-date">
                 <span>{friendlyDate(group.date, model.today)}</span>
-                <span class="activity-date-total">
-                  <Money
-                    minor={dayNet(group.events)}
-                    precision={model.precision}
-                    currency={model.fileCurrency}
-                    signed="positive"
-                  />
-                </span>
+                {group.entries.some((entry) => entry.kind !== "note") ? (
+                  <span class="activity-date-total">
+                    <Money
+                      minor={dayNet(group.entries)}
+                      precision={model.precision}
+                      currency={model.fileCurrency}
+                      signed="positive"
+                    />
+                  </span>
+                ) : null}
               </div>
-              {group.events.map((event) => (
-                <article
-                  class="activity-row"
-                  key={`${event.line}-${event.verb}`}
-                >
-                  <div class="activity-row-main">
-                    <span class={`verb-tag verb-${event.verb}`}>
-                      {VERB_LABELS[event.verb] ?? event.verb}
-                    </span>
-                    {event.verb === "move" ? (
-                      <span class="activity-target">
-                        <EnvelopeChip name={event.from} />{" "}
-                        <span class="muted">→</span>{" "}
-                        <EnvelopeChip name={event.to} />
+              {group.entries.map((entry) =>
+                entry.kind === "note" ? (
+                  <article
+                    class="activity-row activity-row-note"
+                    key={`note-${entry.line}`}
+                  >
+                    <div class="activity-row-main">
+                      <span class="verb-tag verb-note">Note</span>
+                      <span class="activity-note-text">{entry.text}</span>
+                    </div>
+                    <div class="activity-row-side">
+                      <button
+                        type="button"
+                        class="icon-button"
+                        title="Edit note"
+                        onClick={() =>
+                          (dialog.value = {
+                            type: "note",
+                            lineIndex: entry.line,
+                          })
+                        }
+                      >
+                        ✎
+                      </button>
+                      <button
+                        type="button"
+                        class="icon-button danger"
+                        title="Delete note"
+                        onClick={() => {
+                          removeRecord(entry.line, "Deleted a note");
+                          announce("Note deleted.", {
+                            kind: "info",
+                            timeout: 6000,
+                            action: { type: "undo", label: "Undo" },
+                          });
+                        }}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  </article>
+                ) : (
+                  <article
+                    class="activity-row"
+                    key={`${entry.line}-${entry.verb}`}
+                  >
+                    <div class="activity-row-main">
+                      <span class={`verb-tag verb-${entry.verb}`}>
+                        {VERB_LABELS[entry.verb] ?? entry.verb}
                       </span>
-                    ) : (
-                      <EnvelopeChip name={event.envelope} />
-                    )}
-                    {event.merchant || event.note ? (
-                      <span class="activity-detail">
-                        {event.merchant || event.note}
+                      {entry.verb === "move" ? (
+                        <span class="activity-target">
+                          <EnvelopeChip name={entry.from} />{" "}
+                          <span class="muted">→</span>{" "}
+                          <EnvelopeChip name={entry.to} />
+                        </span>
+                      ) : (
+                        <EnvelopeChip name={entry.envelope} />
+                      )}
+                      {entry.merchant || entry.note ? (
+                        <span class="activity-detail">
+                          {entry.merchant || entry.note}
+                        </span>
+                      ) : null}
+                      {entry.merchant && entry.note ? (
+                        <span class="activity-note">{entry.note}</span>
+                      ) : null}
+                      {entry.account ? (
+                        <span class="account-tag">@{entry.account}</span>
+                      ) : null}
+                      {renameAfter(model, entry.envelope, entry.date) ? (
+                        <span
+                          class="rename-tag"
+                          title={`This envelope was renamed on ${
+                            renameAfter(model, entry.envelope, entry.date).date
+                          }; the record keeps the name it was written with.`}
+                        >
+                          →{" "}
+                          {displayName(
+                            renameAfter(model, entry.envelope, entry.date).to,
+                          )}
+                        </span>
+                      ) : null}
+                    </div>
+                    <div class="activity-row-side">
+                      <span
+                        class={`activity-amount ${
+                          entry.verb === "move"
+                            ? "is-move"
+                            : entry.verb === "spend" ||
+                                entry.verb === "deallocate"
+                              ? "is-out"
+                              : "is-in"
+                        }`}
+                      >
+                        {entry.verb === "move"
+                          ? ""
+                          : entry.verb === "spend" ||
+                              entry.verb === "deallocate"
+                            ? "−"
+                            : "+"}
+                        <Money
+                          minor={entry.amount}
+                          precision={entry.precision}
+                          currency={entry.currency}
+                        />
                       </span>
-                    ) : null}
-                    {event.merchant && event.note ? (
-                      <span class="activity-note">{event.note}</span>
-                    ) : null}
-                    {event.account ? (
-                      <span class="account-tag">@{event.account}</span>
-                    ) : null}
-                  </div>
-                  <div class="activity-row-side">
-                    <span
-                      class={`activity-amount ${
-                        event.verb === "move"
-                          ? "is-move"
-                          : event.verb === "spend" ||
-                              event.verb === "deallocate"
-                            ? "is-out"
-                            : "is-in"
-                      }`}
-                    >
-                      {event.verb === "move"
-                        ? ""
-                        : event.verb === "spend" || event.verb === "deallocate"
-                          ? "−"
-                          : "+"}
-                      <Money
-                        minor={event.amount}
-                        precision={event.precision}
-                        currency={event.currency}
-                      />
-                    </span>
-                    <button
-                      type="button"
-                      class="icon-button"
-                      title="Edit transaction"
-                      onClick={() =>
-                        (dialog.value = {
-                          type: "transaction",
-                          lineIndex: event.line,
-                        })
-                      }
-                    >
-                      ✎
-                    </button>
-                    <button
-                      type="button"
-                      class="icon-button danger"
-                      title="Delete transaction"
-                      onClick={() => removeEvent(event)}
-                    >
-                      ×
-                    </button>
-                  </div>
-                </article>
-              ))}
+                      <button
+                        type="button"
+                        class="icon-button"
+                        title="Edit transaction"
+                        onClick={() =>
+                          (dialog.value = {
+                            type: "transaction",
+                            lineIndex: entry.line,
+                          })
+                        }
+                      >
+                        ✎
+                      </button>
+                      <button
+                        type="button"
+                        class="icon-button danger"
+                        title="Delete transaction"
+                        onClick={() => removeEvent(entry)}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  </article>
+                ),
+              )}
             </div>
           ))}
 
@@ -302,7 +397,7 @@ export function ActivityView() {
               />
             </span>
             <span class="muted">
-              {events.length} record{events.length === 1 ? "" : "s"}
+              {entries.length} record{entries.length === 1 ? "" : "s"}
             </span>
           </div>
         </div>

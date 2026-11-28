@@ -3,7 +3,7 @@ import { sampleBudget } from "../sampleBudget.js";
 import {
   announce,
   createLocalFile,
-  currentContent,
+  exportFileContent,
   currentKey,
   currentModel,
   deleteLocalFile,
@@ -29,11 +29,12 @@ import {
 } from "../store.js";
 import { buildServerFileTree, countServerFiles } from "../serverFileTree.js";
 import { parseFileKey } from "../localDocs.js";
+import { currencyCodes, isKnownCurrency } from "../money.js";
 import { Field, Modal } from "./bits.jsx";
 
-export function FilesDialog() {
+export function FilesDialog({ payload = {} }) {
   const model = currentModel.value;
-  const [tab, setTab] = useState("files");
+  const [tab, setTab] = useState(payload.tab ?? "files");
   const [newName, setNewName] = useState("");
   const [renameTarget, setRenameTarget] = useState(null);
   const [renameValue, setRenameValue] = useState("");
@@ -48,6 +49,7 @@ export function FilesDialog() {
     password: "",
   });
   const [currency, setCurrency] = useState(model.fileCurrency);
+  const [currencyError, setCurrencyError] = useState("");
   const [defaultAccount, setDefaultAccount] = useState(
     settings.value.defaultAccount,
   );
@@ -70,19 +72,7 @@ export function FilesDialog() {
   }
 
   function exportCurrent() {
-    const { path } = parseFileKey(currentKey.value);
-    const blob = new Blob([currentContent.value], {
-      type: "text/plain;charset=utf-8",
-    });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = path || "budget.txt";
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-    URL.revokeObjectURL(url);
-    announce("Exported the current file.", { kind: "success", timeout: 3000 });
+    exportFileContent();
   }
 
   async function handleImport(event) {
@@ -499,9 +489,23 @@ export function FilesDialog() {
             class="form-grid"
             onSubmit={(event) => {
               event.preventDefault();
-              if (currency.trim())
-                setFileOption("currency", currency.trim().toUpperCase());
-              announce("Currency updated.", { kind: "success", timeout: 3000 });
+              const code = currency.trim().toUpperCase();
+              if (!code) {
+                setCurrencyError("Enter a currency code, for example USD.");
+                return;
+              }
+              if (!isKnownCurrency(code)) {
+                setCurrencyError(
+                  `This app does not know "${code}", so it cannot validate amounts in it.`,
+                );
+                return;
+              }
+              setFileOption("currency", code);
+              setCurrencyError("");
+              announce(`Currency set to ${code}.`, {
+                kind: "success",
+                timeout: 3000,
+              });
             }}
           >
             <Field
@@ -513,9 +517,26 @@ export function FilesDialog() {
                 value={currency}
                 maxLength={3}
                 placeholder="USD"
-                onInput={(event) => setCurrency(event.currentTarget.value)}
+                list="currency-options"
+                onInput={(event) => {
+                  setCurrency(event.currentTarget.value);
+                  setCurrencyError("");
+                }}
               />
+              <datalist id="currency-options">
+                {currencyCodes().map((code) => (
+                  <option key={code} value={code} />
+                ))}
+              </datalist>
             </Field>
+            <p class="muted">
+              {model.currencyStatus === "ok"
+                ? `In use: ${model.fileCurrency} (${model.precision} decimal place${model.precision === 1 ? "" : "s"}).`
+                : model.currencyStatus === "missing"
+                  ? "No currency is declared, so amounts cannot be validated."
+                  : `"${model.fileCurrency}" is not a currency this app knows; amounts use the file's own decimal scale.`}
+            </p>
+            {currencyError ? <p class="form-error">{currencyError}</p> : null}
             <div class="button-row">
               <button type="submit" class="button button-secondary">
                 Save currency
