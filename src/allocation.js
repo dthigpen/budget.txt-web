@@ -64,15 +64,21 @@ export function buildAllocationLines({ date, entries, precision, note = "" }) {
 }
 
 /**
- * Amounts that bring each envelope up to its target, given the month's report
- * rows. Envelopes without a target, or already at it, contribute zero.
+ * Amounts that fund each envelope up to its budget, given the month's report
+ * rows. Envelopes without a budget, or already funded, contribute zero.
  *
- * A spending target is filled from what this window already allocated; a fund
- * (`accumulates`) is filled from the balance it already holds, because for a
- * fund the balance is the figure being compared.
+ * A spending budget is the amount the envelope should have *available for the
+ * window*: the gap is measured against the money made available to it this
+ * window (what it carried in plus what was allocated), so spending during the
+ * window does not cause a top-up and money left over from last window reduces
+ * what is needed now.
  *
- * @param {{name: string, budget: number|null, allocated: number,
- *          available?: number, accumulates?: boolean}[]} rows
+ * A fund's budget is a balance to reach, so its gap is measured against the
+ * balance it holds. Spending from a fund therefore asks for more, which is the
+ * point of a fund.
+ *
+ * @param {{name: string, budget: number|null, allocated?: number,
+ *          carriedIn?: number, available?: number, accumulates?: boolean}[]} rows
  */
 export function fillToTargets(rows) {
   return (rows ?? []).map((row) => {
@@ -81,7 +87,7 @@ export function fillToTargets(rows) {
     }
     const funded = row.accumulates
       ? (row.available ?? 0)
-      : (row.allocated ?? 0);
+      : (row.carriedIn ?? 0) + (row.allocated ?? 0);
     return { envelope: row.name, minor: Math.max(0, row.budget - funded) };
   });
 }

@@ -130,6 +130,61 @@ test("a fund is filled from its balance, not from the window", () => {
   );
 });
 
+test("a spending budget is funded for the window, once", () => {
+  // The gap is against the money made available this window: what carried in
+  // plus what was allocated. Spending does not trigger a top-up, and leftovers
+  // reduce what is needed now.
+  assert.deepEqual(
+    fillToTargets([
+      { name: "empty", budget: 25000, carriedIn: 0, allocated: 0, spent: 0 },
+      {
+        name: "leftover",
+        budget: 25000,
+        carriedIn: 4000,
+        allocated: 0,
+        spent: 0,
+      },
+      {
+        name: "already-funded",
+        budget: 25000,
+        carriedIn: 4000,
+        allocated: 21000,
+        spent: 6000,
+      },
+      {
+        name: "overspent-last-window",
+        budget: 25000,
+        carriedIn: -2000,
+        allocated: 0,
+        spent: 0,
+      },
+    ]),
+    [
+      { envelope: "empty", minor: 25000 },
+      { envelope: "leftover", minor: 21000 },
+      { envelope: "already-funded", minor: 0 },
+      { envelope: "overspent-last-window", minor: 27000 },
+    ],
+  );
+});
+
+test("a fund's gap is its balance, so spending from it asks for more", () => {
+  assert.deepEqual(
+    fillToTargets([
+      {
+        name: "car-repairs",
+        budget: 90000,
+        carriedIn: 80000,
+        allocated: 0,
+        available: 70500,
+        spent: 9500,
+        accumulates: true,
+      },
+    ]),
+    [{ envelope: "car-repairs", minor: 19500 }],
+  );
+});
+
 test("splits a total exactly, giving minor-unit leftovers to the first", () => {
   assert.deepEqual(splitEvenly(10000, ["a", "b", "c"]), [
     { envelope: "a", minor: 3334 },

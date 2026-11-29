@@ -2505,3 +2505,17 @@ textarea::placeholder {
   padding-bottom: 6px;
   border-bottom: 1px dashed var(--line);
 }
+
+.unfunded-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 9px 12px;
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--accent-wash) 45%, var(--card));
+  font-size: 12.5px;
+  color: var(--ink-soft);
+}

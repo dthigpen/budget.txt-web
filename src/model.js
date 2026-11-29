@@ -33,6 +33,7 @@ import {
   normalizeCurrency,
 } from "./money.js";
 import {
+  addDays,
   compareDates,
   daysInMonth,
   isDate,
@@ -981,6 +982,7 @@ export function monthReport(model, month) {
       lifetime: intersecting[intersecting.length - 1],
       budget: null,
       available: 0,
+      carriedIn: 0,
       allocated: 0,
       spent: 0,
       deallocated: 0,
@@ -1002,6 +1004,17 @@ export function monthReport(model, month) {
           (!lifetime.endDate || compareDates(cutoff, lifetime.endDate) <= 0),
       ) ?? intersecting[intersecting.length - 1];
     row.budget = propsAt(budgetLifetime, cutoff).budget ?? null;
+
+    // What the envelope carried into this window. Together with the window's
+    // allocations this is "the money made available to the envelope this window",
+    // which is what a spending budget is funded against.
+    const beforeStart = addDays(start, -1);
+    row.carriedIn = sumBy(
+      intersecting.filter(
+        (lifetime) => compareDates(lifetime.startDate, start) < 0,
+      ),
+      (lifetime) => balanceAt(lifetime, beforeStart),
+    );
 
     for (const lifetime of intersecting) {
       const asOf =

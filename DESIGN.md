@@ -70,6 +70,10 @@ budget amount, and whether that budget accumulates. It does not record a _period
 for a spending budget, so a report has to choose a window and say which one it
 used. Nothing in the file says a budget is monthly, and the UI never claims it.
 
+A spending budget is judged as _spend_ against it in the window being shown, and a
+fund as the _balance_ against it; that framing is the only thing `accumulates`
+changes about a budget. A budget is never money: only `allocate` moves money.
+
 What the file can say is that a budget is a fund (`accumulates=true`): money builds
 up rather than being spent down, so the comparison is against the available balance
 instead of a window's spending. That is what makes a sinking fund read "$800.00 of

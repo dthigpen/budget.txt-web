@@ -404,6 +404,42 @@ test("closed envelopes stay in historical month reports", () => {
   assert.equal(result.totals.closedCount, 1);
 });
 
+test("a month row knows what the envelope carried in", () => {
+  const text = `${header}
+2026-01-01 envelope groceries budget=250.00
+2026-09-05 allocate groceries 100.00
+2026-09-20 spend groceries 40.00
+2026-10-02 allocate groceries 150.00
+`;
+  const result = model(text, { today: "2026-10-15" });
+  const september = monthReport(result, "2026-09");
+  const row = september.rows.find((entry) => entry.name === "groceries");
+  assert.equal(row.carriedIn, 0, "a new envelope carries nothing in");
+  assert.equal(row.allocated, 10000);
+  assert.equal(row.spent, 4000);
+
+  const october = monthReport(result, "2026-10");
+  const next = october.rows.find((entry) => entry.name === "groceries");
+  assert.equal(next.carriedIn, 6000, "100 allocated less 40 spent");
+  assert.equal(next.allocated, 15000);
+  assert.equal(next.available, 21000);
+});
+
+test("an envelope defined inside a month carries nothing in", () => {
+  const text = `${header}
+2026-09-10 envelope groceries budget=250.00
+2026-09-12 allocate groceries 250.00
+2026-10-01 allocate groceries 50.00
+`;
+  const result = model(text, { today: "2026-10-15" });
+  assert.equal(
+    monthReport(result, "2026-09").rows[0].carriedIn,
+    0,
+    "the lifetime started inside the window",
+  );
+  assert.equal(monthReport(result, "2026-10").rows[0].carriedIn, 25000);
+});
+
 test("daily balances follow the running total", () => {
   const text = `${header}
 2026-01-01 envelope groceries

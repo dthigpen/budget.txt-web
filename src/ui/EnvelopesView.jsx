@@ -34,6 +34,17 @@ export function EnvelopesView() {
   const closed = model.envelopes.filter((envelope) => !envelope.active);
   const isCurrentMonth = selectedMonth === model.today.slice(0, 7);
   const overspent = active.filter((envelope) => envelope.available < 0);
+  // Budgets with no money behind them yet: the state you land in after setting
+  // up envelopes, where the useful next step is to fund them.
+  const unfundedRows = (report?.rows ?? []).filter(
+    (row) =>
+      row.active &&
+      row.budget !== null &&
+      !row.accumulates &&
+      row.carriedIn + row.allocated === 0 &&
+      row.spent === 0,
+  );
+  const unfundedTotal = unfundedRows.reduce((sum, row) => sum + row.budget, 0);
   const unbudgeted = active.filter((envelope) => envelope.budget === null);
 
   if (model.envelopes.length === 0) {
@@ -179,6 +190,30 @@ export function EnvelopesView() {
         </p>
       ) : null}
 
+      {unfundedRows.length > 0 ? (
+        <div class="unfunded-note">
+          <span>
+            {unfundedRows.length} envelope
+            {unfundedRows.length === 1 ? " has" : "s have"} a budget and no
+            money yet —{" "}
+            <Money
+              minor={unfundedTotal}
+              precision={model.precision}
+              currency={model.fileCurrency}
+            />{" "}
+            to fund.
+          </span>
+          <button
+            type="button"
+            class="button button-secondary small"
+            title="Open the funding sheet; it fills each envelope up to its budget"
+            onClick={() => (dialog.value = { type: "distribute" })}
+          >
+            Add money
+          </button>
+        </div>
+      ) : null}
+
       <div class="envelope-grid">
         {active.map((envelope) => {
           const row = rowsByName.get(envelope.name);
@@ -187,6 +222,11 @@ export function EnvelopesView() {
           const remaining = budget === null ? null : budget - spent;
           const negative = envelope.available < 0;
           const isFund = envelope.accumulates;
+          // Nothing carried in, nothing allocated and nothing spent: the budget
+          // is a plan with no money behind it yet, which is not "left to spend".
+          const fundedThisWindow =
+            (row?.carriedIn ?? 0) + (row?.allocated ?? 0);
+          const unfunded = !isFund && fundedThisWindow === 0 && spent === 0;
           return (
             <button
               key={envelope.name}
@@ -196,8 +236,10 @@ export function EnvelopesView() {
                 budget === null
                   ? `${displayName(envelope.name)}: available balance, no budget set`
                   : envelope.accumulates
-                    ? `Cumulative fund: the available balance against a ${formatMoney(budget, model.precision, model.fileCurrency)} budget, declared with accumulates=true.`
-                    : `Spending in ${monthLabel(selectedMonth)} against a ${formatMoney(budget, model.precision, model.fileCurrency)} budget. The file records no period for a budget.`
+                    ? `Fund: ${formatMoney(envelope.available, model.precision, model.fileCurrency)} held against a ${formatMoney(budget, model.precision, model.fileCurrency)} budget, declared with accumulates=true.`
+                    : unfunded
+                      ? `A ${formatMoney(budget, model.precision, model.fileCurrency)} budget with no money in it yet. Allocate money to fund it.`
+                      : `Spending in ${monthLabel(selectedMonth)} against a ${formatMoney(budget, model.precision, model.fileCurrency)} budget.`
               }
               onClick={() =>
                 (dialog.value = {
@@ -275,6 +317,8 @@ export function EnvelopesView() {
                           ? "fully funded"
                           : `${formatMoney(budget - envelope.available, model.precision, model.fileCurrency)} to go`}
                       </span>
+                    ) : unfunded ? (
+                      <span class="text-alert">nothing allocated yet</span>
                     ) : (
                       <span
                         class={
@@ -285,7 +329,7 @@ export function EnvelopesView() {
                       >
                         {remaining !== null && remaining < 0
                           ? `${formatMoney(-remaining, model.precision, model.fileCurrency)} over`
-                          : `${formatMoney(remaining ?? 0, model.precision, model.fileCurrency)} left`}
+                          : `${formatMoney(remaining ?? 0, model.precision, model.fileCurrency)} unspent`}
                       </span>
                     )}
                   </span>
