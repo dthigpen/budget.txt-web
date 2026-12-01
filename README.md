@@ -167,8 +167,9 @@ conflict resolver used when a shared file changes underneath you.
 
 ## Known limits
 
-- There is no notion of income or "money not yet assigned"; see
-  `FORMAT-NOTES.md` for the proposal.
+- Money is brought in with `allocate` and given a purpose with `assign`; where it
+  came from is not recorded, by design. Income and source tracking are deferred
+  (see `FORMAT-NOTES.md`).
 - No reports beyond the current month, activity filters, and account totals.
 - `budget.txt` arguments are intentionally strict; files that violate the spec
   are reported, not silently repaired, and anything the app does not understand
