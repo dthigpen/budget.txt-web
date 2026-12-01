@@ -38,7 +38,7 @@ import {
   serverKey,
 } from "./localDocs.js";
 import { loadLastList, saveLastList } from "./lastList.js";
-import { buildAllocationLines, totalOf } from "./allocation.js";
+import { buildDistribution, totalOf } from "./allocation.js";
 import { recordOperation } from "./lineHistory.js";
 import {
   classifyRemoteContent,
@@ -345,13 +345,17 @@ export function documentOperationLabel(verb, values) {
   const amount = values?.amount ?? "";
   switch (verb) {
     case "allocate":
-      return `Allocated ${amount} to ${values?.envelope ?? ""}`;
+      return `Brought ${amount} into the budget`;
+    case "assign":
+      return `Assigned ${amount} to ${values?.envelope ?? ""}`;
     case "spend":
       return `Spent ${amount} from ${values?.envelope ?? ""}`;
     case "move":
       return `Moved ${amount} from ${values?.from ?? ""} to ${values?.to ?? ""}`;
+    case "unassign":
+      return `Unassigned ${amount} from ${values?.envelope ?? ""}`;
     case "deallocate":
-      return `Deallocated ${amount} from ${values?.envelope ?? ""}`;
+      return `Took ${amount} out of the budget`;
     case "envelope":
       return `Defined envelope ${values?.envelope ?? ""}`;
     case "close":
@@ -494,15 +498,17 @@ export function defineEnvelope(
   );
 }
 
-export function closeEnvelope(name, { deallocateRemaining = false } = {}) {
+export function closeEnvelope(name, { returnRemainder = false } = {}) {
   const model = currentModel.value;
   const view = model.envelopeByName.get(name);
   if (!view) return false;
   const lines = [];
-  if (deallocateRemaining && view.available > 0) {
+  if (returnRemainder && view.available > 0) {
+    // The remainder goes back to the pool, not out of the budget: it is still
+    // the user's money to assign elsewhere.
     const node = createRecord({
       date: today.value,
-      verb: "deallocate",
+      verb: "unassign",
       values: {
         amount: formatAmount(view.available, model.precision),
         envelope: name,
@@ -926,22 +932,29 @@ export function setFileOption(option, value) {
 }
 
 /**
- * Writes a distribution as one undoable edit: an `allocate` line per envelope,
- * plus a standalone note when several allocations share one explanation.
+ * Writes a distribution as one undoable edit: one `allocate` for the money
+ * being brought into the budget, then one `assign` per envelope.
  */
-export function allocateMany(date, entries, { note = "" } = {}) {
+export function distribute(
+  date,
+  { allocateMinor = 0, entries, note = "" } = {},
+) {
   const model = currentModel.value;
   if (!model.currencyReady) return false;
-  const lines = buildAllocationLines({
+  const lines = buildDistribution({
     date,
+    allocateMinor,
     entries,
     precision: model.precision,
     note,
   });
   if (lines.length === 0) return false;
-  const total = totalOf(entries);
+  const assigned = totalOf(entries);
   const count = entries.filter((entry) => Math.round(entry.minor) > 0).length;
-  const label = `Allocated ${formatMoney(total, model.precision, model.fileCurrency)} across ${count} envelope${count === 1 ? "" : "s"}`;
+  const label =
+    count > 0
+      ? `Assigned ${formatMoney(assigned, model.precision, model.fileCurrency)} across ${count} envelope${count === 1 ? "" : "s"}`
+      : `Brought ${formatMoney(allocateMinor, model.precision, model.fileCurrency)} into the budget`;
   const changed = editCurrent(
     (content) =>
       lines.reduce((current, line) => appendLine(current, line), content),

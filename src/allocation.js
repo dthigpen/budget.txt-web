@@ -1,26 +1,51 @@
 /**
- * Bulk allocation helpers for the "Add money" flow.
+ * Bulk funding helpers for the "Add money" flow.
  *
- * The format has no notion of income, so distributing a paycheck is just a set
- * of ordinary `allocate` records on one date. These helpers do the arithmetic
- * and produce the canonical lines; nothing here touches state.
+ * The pool model has two steps: `allocate` brings money into the budget, and
+ * `assign` gives it a purpose. A distribution is therefore one `allocate` record
+ * for the amount being brought in, followed by one `assign` record per envelope.
+ * Nothing here touches state; it only produces canonical lines.
  */
 import { createRecord, serializeNode } from "./budgetTxt.js";
 import { formatAmount } from "./money.js";
 
 /**
- * Builds the `allocate` lines for a distribution.
+ * Builds the records for a distribution.
  *
- * Zero and negative entries are omitted (the format allows writing only what
- * happened). A note is attached to the record when there is one allocation, and
- * becomes a standalone dated `note` when there are several, instead of being
- * repeated on every line.
+ * Zero and negative entries are omitted (the format writes only what happened),
+ * and the note goes on the `allocate` record, which is what the note explains.
  *
- * @param {{date: string, entries: {envelope: string, minor: number}[],
+ * @param {{date: string, allocateMinor: number,
+ *          entries: {envelope: string, minor: number}[],
  *          precision: number, note?: string}} input
  * @returns {string[]}
  */
-export function buildAllocationLines({ date, entries, precision, note = "" }) {
+export function buildDistribution({
+  date,
+  allocateMinor = 0,
+  entries,
+  precision,
+  note = "",
+}) {
+  const lines = [];
+  const trimmedNote = String(note ?? "").trim();
+  const allocate = Math.round(Number(allocateMinor) || 0);
+
+  if (allocate > 0) {
+    lines.push(
+      serializeNode(
+        createRecord({
+          date,
+          verb: "allocate",
+          values: {
+            amount: formatAmount(allocate, precision),
+            ...(trimmedNote ? { note: trimmedNote } : {}),
+          },
+        }),
+      ),
+    );
+  }
+
   const usable = (entries ?? [])
     .filter(
       (entry) =>
@@ -34,61 +59,41 @@ export function buildAllocationLines({ date, entries, precision, note = "" }) {
       envelope: entry.envelope,
       minor: Math.round(entry.minor),
     }));
-  if (usable.length === 0) return [];
 
-  const trimmedNote = String(note ?? "").trim();
-  const attachNote = trimmedNote !== "" && usable.length === 1;
-
-  const lines = usable.map(({ envelope, minor }) =>
-    serializeNode(
-      createRecord({
-        date,
-        verb: "allocate",
-        values: {
-          envelope,
-          amount: formatAmount(minor, precision),
-          ...(attachNote ? { note: trimmedNote } : {}),
-        },
-      }),
-    ),
-  );
-
-  if (trimmedNote !== "" && !attachNote) {
+  for (const { envelope, minor } of usable) {
     lines.push(
       serializeNode(
-        createRecord({ date, verb: "note", values: { text: trimmedNote } }),
+        createRecord({
+          date,
+          verb: "assign",
+          values: { envelope, amount: formatAmount(minor, precision) },
+        }),
       ),
     );
   }
+
   return lines;
 }
 
 /**
- * Amounts that fund each envelope up to its budget, given the month's report
- * rows. Envelopes without a budget, or already funded, contribute zero.
+ * What each envelope needs to reach its budget, given the window's report rows.
  *
- * A spending budget is the amount the envelope should have *available for the
- * window*: the gap is measured against the money made available to it this
- * window (what it carried in plus what was allocated), so spending during the
- * window does not cause a top-up and money left over from last window reduces
- * what is needed now.
+ * One rule for both kinds of budget: a spending budget should hold its budget
+ * for the window, and a fund should hold its target, so the gap is the same
+ * either way — what the envelope holds now, against what it is for. Envelopes
+ * without a budget, or already at it, contribute zero.
  *
- * A fund's budget is a balance to reach, so its gap is measured against the
- * balance it holds. Spending from a fund therefore asks for more, which is the
- * point of a fund.
- *
- * @param {{name: string, budget: number|null, allocated?: number,
- *          carriedIn?: number, available?: number, accumulates?: boolean}[]} rows
+ * @param {{name: string, budget: number|null, available?: number}[]} rows
  */
-export function fillToTargets(rows) {
+export function fillToBudgets(rows) {
   return (rows ?? []).map((row) => {
     if (row.budget === null || row.budget === undefined) {
       return { envelope: row.name, minor: 0 };
     }
-    const funded = row.accumulates
-      ? (row.available ?? 0)
-      : (row.carriedIn ?? 0) + (row.allocated ?? 0);
-    return { envelope: row.name, minor: Math.max(0, row.budget - funded) };
+    return {
+      envelope: row.name,
+      minor: Math.max(0, row.budget - (row.available ?? 0)),
+    };
   });
 }
 

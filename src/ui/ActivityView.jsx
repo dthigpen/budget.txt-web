@@ -2,7 +2,14 @@ import { useMemo, useState } from "preact/hooks";
 import { friendlyDate, monthLabel } from "../dates.js";
 import { formatMoney } from "../money.js";
 import { announce, currentModel, dialog, removeRecord } from "../store.js";
-import { EmptyState, EnvelopeChip, Money, displayName } from "./bits.jsx";
+import {
+  EmptyState,
+  EnvelopeChip,
+  Money,
+  amountDirection,
+  amountSign,
+  displayName,
+} from "./bits.jsx";
 
 /** The rename that happened after a record was written, if any. */
 function renameAfter(model, name, date) {
@@ -104,11 +111,20 @@ export function ActivityView() {
   }, [entries]);
 
   const totals = useMemo(() => {
-    const result = { spend: 0, allocate: 0, deallocate: 0, net: 0 };
+    const result = {
+      spend: 0,
+      allocate: 0,
+      deallocate: 0,
+      assign: 0,
+      unassign: 0,
+      net: 0,
+    };
     for (const event of moneyEvents) {
       if (event.verb === "spend") result.spend += event.amount;
       else if (event.verb === "allocate") result.allocate += event.amount;
       else if (event.verb === "deallocate") result.deallocate += event.amount;
+      else if (event.verb === "assign") result.assign += event.amount;
+      else if (event.verb === "unassign") result.unassign += event.amount;
       const delta = event.deltas.reduce((sum, entry) => sum + entry.minor, 0);
       result.net += delta;
     }
@@ -321,21 +337,9 @@ export function ActivityView() {
                     </div>
                     <div class="activity-row-side">
                       <span
-                        class={`activity-amount ${
-                          entry.verb === "move"
-                            ? "is-move"
-                            : entry.verb === "spend" ||
-                                entry.verb === "deallocate"
-                              ? "is-out"
-                              : "is-in"
-                        }`}
+                        class={`activity-amount ${amountDirection(entry.verb)}`}
                       >
-                        {entry.verb === "move"
-                          ? ""
-                          : entry.verb === "spend" ||
-                              entry.verb === "deallocate"
-                            ? "−"
-                            : "+"}
+                        {amountSign(entry.verb)}
                         <Money
                           minor={entry.amount}
                           precision={entry.precision}

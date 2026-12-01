@@ -1,9 +1,8 @@
 import { useMemo, useState } from "preact/hooks";
 import { formatAmount, formatMoney, parseLooseAmount } from "../money.js";
-import { monthLabel } from "../dates.js";
-import { fillToTargets, splitEvenly, totalOf } from "../allocation.js";
+import { fillToBudgets, splitEvenly, totalOf } from "../allocation.js";
 import {
-  allocateMany,
+  distribute,
   announce,
   currentModel,
   currentMonthReport,
@@ -56,11 +55,14 @@ export function DistributeDialog({ payload = {} }) {
     .filter((entry) => entry.amount.ok && entry.amount.minor > 0)
     .map((entry) => ({ envelope: entry.row.name, minor: entry.amount.minor }));
   const sum = totalOf(entries);
-  const targetTotal = totalOf(fillToTargets(rows));
+  const targetTotal = totalOf(fillToBudgets(rows));
   const entered = total.trim()
     ? parseLooseAmount(total, { precision, allowNegative: false })
     : null;
-  const remaining = entered?.ok ? entered.minor - sum : null;
+  // Assignments may draw on what this session brings in and on whatever is
+  // already unassigned.
+  const available = (entered?.ok ? entered.minor : 0) + model.pool;
+  const remaining = available - sum;
 
   function setAmount(name, text) {
     setValues((current) => ({ ...current, [name]: text }));
@@ -82,7 +84,7 @@ export function DistributeDialog({ payload = {} }) {
   }
 
   function fillToTarget() {
-    applyEntries(fillToTargets(rows));
+    applyEntries(fillToBudgets(rows));
   }
 
   function splitTotal() {
@@ -118,9 +120,19 @@ export function DistributeDialog({ payload = {} }) {
       setError("Enter an amount for at least one envelope.");
       return;
     }
-    allocateMany(date, entries, { note });
+    if (sum > available) {
+      setError(
+        `That assigns ${formatMoney(sum, precision, currency)}, but only ${formatMoney(available, precision, currency)} is available to assign.`,
+      );
+      return;
+    }
+    distribute(date, {
+      allocateMinor: entered?.ok ? entered.minor : 0,
+      entries,
+      note,
+    });
     announce(
-      `Allocated ${formatMoney(sum, precision, currency)} across ${entries.length} envelope${entries.length === 1 ? "" : "s"}.`,
+      `Assigned ${formatMoney(sum, precision, currency)} across ${entries.length} envelope${entries.length === 1 ? "" : "s"}.`,
       {
         kind: "success",
         timeout: 6000,
@@ -133,7 +145,7 @@ export function DistributeDialog({ payload = {} }) {
   return (
     <Modal
       title="Add money"
-      subtitle={`Funding for ${monthLabel(currentMonthReport.value?.month ?? model.today.slice(0, 7))} — one allocation record per envelope, all dated the same day`}
+      subtitle={`Brings money into the budget, then assigns it: one allocate record plus one assign per envelope, all dated the same day`}
       wide
       onClose={() => (dialog.value = null)}
       footer={
@@ -197,7 +209,7 @@ export function DistributeDialog({ payload = {} }) {
 
         <div class="distribute-tools">
           <label class="distribute-total">
-            <span class="field-label">Total to distribute</span>
+            <span class="field-label">Bring into the budget</span>
             <input
               type="text"
               inputmode="decimal"
@@ -247,7 +259,6 @@ export function DistributeDialog({ payload = {} }) {
             {parsedRows.map(({ row, amount }) => {
               const budget = row.budget;
               const spent = row.spent;
-              const funded = row.allocated;
               return (
                 <li
                   key={row.name}
@@ -264,25 +275,26 @@ export function DistributeDialog({ payload = {} }) {
                     {budget !== null ? (
                       <>
                         <Money
-                          minor={row.accumulates ? row.available : funded}
+                          minor={row.available}
                           precision={precision}
                           currency={currency}
                         />{" "}
-                        {row.accumulates ? "in the fund, of" : "of"}{" "}
+                        holds of its{" "}
                         <Money
                           minor={budget}
                           precision={precision}
                           currency={currency}
-                        />
+                        />{" "}
+                        budget
                       </>
                     ) : (
                       <>
                         <Money
-                          minor={funded}
+                          minor={row.available}
                           precision={precision}
                           currency={currency}
                         />{" "}
-                        allocated
+                        held, no budget
                       </>
                     )}
                     <span class="muted">
@@ -297,7 +309,7 @@ export function DistributeDialog({ payload = {} }) {
                   </span>
                   {budget !== null ? (
                     <Progress
-                      value={row.accumulates ? row.available : funded}
+                      value={row.available}
                       max={budget}
                       tone={toneFor(row.name)}
                       variant="funding"
@@ -322,7 +334,7 @@ export function DistributeDialog({ payload = {} }) {
                     class="button button-quiet small"
                     title="Fill this envelope up to its budget"
                     onClick={() => {
-                      const gap = fillToTargets([row])[0]?.minor ?? 0;
+                      const gap = fillToBudgets([row])[0]?.minor ?? 0;
                       setAmount(
                         row.name,
                         gap > 0 ? formatAmount(gap, precision) : "",

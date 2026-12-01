@@ -16,6 +16,7 @@
 import {
   ENVELOPE_ACCUMULATES,
   ENVELOPE_PERIOD,
+  POOL_NAME,
   definitionProperty,
   nameIssue,
   isCleared,
@@ -43,7 +44,20 @@ import {
 } from "./dates.js";
 import { suggestEnvelopes } from "./envelopeNames.js";
 
-const MONEY_VERBS = new Set(["allocate", "spend", "move", "deallocate"]);
+const MONEY_VERBS = new Set([
+  "allocate",
+  "assign",
+  "spend",
+  "move",
+  "unassign",
+  "deallocate",
+]);
+
+/**
+ * Verbs that may only draw on an envelope's available balance. Spending is
+ * deliberately absent: a spend may overdraw an envelope.
+ */
+const ENVELOPE_SUFFICIENT_VERBS = new Set(["move", "unassign"]);
 
 /**
  * @param {ReturnType<import("./budgetTxt.js").parseDocument>} doc
@@ -313,8 +327,55 @@ export function evaluate(doc, options = {}) {
       firstLine: line,
     };
     envelope.lifetimes.push(lifetime);
+    lifetimeById.set(lifetime.id, lifetime);
     if (envelope.firstLine === null) envelope.firstLine = line;
     return lifetime;
+  }
+
+  const lifetimeById = new Map();
+  const poolLedger = []; // {date, delta}; only records up to the current date
+
+  /** The unallocated pool as of the end of `date`. */
+  function poolAt(date) {
+    let total = 0;
+    for (const entry of poolLedger) {
+      if (compareDates(entry.date, date) <= 0) total += entry.delta;
+    }
+    return total;
+  }
+
+  /**
+   * The budget identity: pool + envelope balances = allocate - deallocate -
+   * spend. It holds for any date, and is the arithmetic check for a file.
+   */
+  function budgetIdentity(date) {
+    let envelopeTotal = 0;
+    for (const envelope of envelopes.values()) {
+      for (const lifetime of envelope.lifetimes) {
+        envelopeTotal += balanceAt(lifetime, date);
+      }
+    }
+    let allocated = 0;
+    let deallocated = 0;
+    let spent = 0;
+    for (const transaction of transactions) {
+      if (compareDates(transaction.date, date) > 0) continue;
+      if (transaction.verb === "allocate") allocated += transaction.amount;
+      else if (transaction.verb === "deallocate")
+        deallocated += transaction.amount;
+      else if (transaction.verb === "spend") spent += transaction.amount;
+    }
+    const expected = allocated - deallocated - spent;
+    const pool = poolAt(date);
+    return {
+      pool,
+      envelopes: envelopeTotal,
+      allocated,
+      deallocated,
+      spent,
+      expected,
+      holds: pool + envelopeTotal === expected,
+    };
   }
 
   function lifetimeAt(name, date) {
@@ -529,7 +590,11 @@ export function evaluate(doc, options = {}) {
       account: keywordValue(node, "account"),
       merchant: keywordValue(node, "merchant"),
       note: keywordValue(node, "note"),
+      // Signed effect on each envelope, and on the unallocated pool. The pool
+      // is positive for money entering it (allocate, unassign) and negative for
+      // money leaving it (assign, deallocate).
       deltas: [],
+      poolDelta: 0,
     };
 
     function reject(severity, code, message) {
@@ -548,7 +613,7 @@ export function evaluate(doc, options = {}) {
     if (verb === "move") {
       base.from = positionalValue(node, "from");
       base.to = positionalValue(node, "to");
-    } else {
+    } else if (verb === "assign" || verb === "spend" || verb === "unassign") {
       base.envelope = positionalValue(node, "envelope");
     }
 
@@ -559,24 +624,25 @@ export function evaluate(doc, options = {}) {
     base.amount = parsed.minor;
     base.amountText = String(positionalValue(node, "amount"));
 
-    if (verb === "move") {
-      if (base.from === base.to) {
-        return reject(
-          "error",
-          "move-same",
-          "Cannot move money to the same envelope.",
-        );
-      }
+    if (verb === "move" && base.from === base.to) {
+      return reject(
+        "error",
+        "move-same",
+        "Cannot move money to the same envelope.",
+      );
     }
 
-    const references =
-      verb === "move"
-        ? [
-            { name: base.from, field: "from" },
-            { name: base.to, field: "to" },
-          ]
-        : [{ name: base.envelope, field: "envelope" }];
-
+    // Resolve the envelopes this record touches; `allocate` and `deallocate`
+    // touch none, because they act on the budget boundary.
+    const references = [];
+    if (verb === "move") {
+      references.push(
+        { name: base.from, field: "from" },
+        { name: base.to, field: "to" },
+      );
+    } else if (base.envelope) {
+      references.push({ name: base.envelope, field: "envelope" });
+    }
     for (const reference of references) {
       const lifetime = lifetimeAt(reference.name, node.date);
       if (!lifetime) {
@@ -587,46 +653,168 @@ export function evaluate(doc, options = {}) {
     }
 
     const amount = base.amount;
-    if (verb === "move") {
-      const [fromRef, toRef] = references;
-      base.deltas.push(
-        { lifetimeId: fromRef.lifetime.id, minor: -amount },
-        { lifetimeId: toRef.lifetime.id, minor: amount },
-      );
-    } else {
-      const direction = verb === "allocate" ? amount : -amount;
+    if (verb === "allocate") {
+      base.poolDelta = amount;
+    } else if (verb === "deallocate") {
+      base.poolDelta = -amount;
+    } else if (verb === "assign") {
+      base.poolDelta = -amount;
       base.deltas.push({
         lifetimeId: references[0].lifetime.id,
-        minor: direction,
+        minor: amount,
       });
-    }
-
-    for (const reference of references) {
-      reference.lifetime.events.push(base);
+    } else if (verb === "unassign") {
+      base.poolDelta = amount;
+      base.deltas.push({
+        lifetimeId: references[0].lifetime.id,
+        minor: -amount,
+      });
+    } else if (verb === "spend") {
+      base.deltas.push({
+        lifetimeId: references[0].lifetime.id,
+        minor: -amount,
+      });
+    } else if (verb === "move") {
+      base.deltas.push(
+        { lifetimeId: references[0].lifetime.id, minor: -amount },
+        { lifetimeId: references[1].lifetime.id, minor: amount },
+      );
     }
     return { transaction: base, ok: true };
   }
 
-  for (const date of dates) {
-    for (const node of moneyNodes.filter((item) => item.date === date)) {
-      const { transaction, ok } = transactionFor(node);
-      if (ok) transactions.push(transaction);
+  /**
+   * The name of the balance a rejected record was drawn on, for diagnostics.
+   */
+  function lifetimeName(lifetimeId) {
+    for (const envelope of envelopes.values()) {
+      const lifetime = envelope.lifetimes.find(
+        (entry) => entry.id === lifetimeId,
+      );
+      if (lifetime) return envelope.name;
+    }
+    return lifetimeId;
+  }
+
+  /**
+   * Enforces the sufficiency rules for a date, with that date's inflows applied
+   * before its outflows are checked, so line order never changes validity.
+   * Records that fail are reported and not applied.
+   */
+  function applyDate(date, dayNodes) {
+    const built = dayNodes.map((node) => ({ node, ...transactionFor(node) }));
+    const candidates = built.filter((entry) => entry.ok);
+
+    // Inflows the day puts into each envelope (assignments, incoming moves).
+    const envelopeInflow = new Map();
+    for (const entry of candidates) {
+      for (const delta of entry.transaction.deltas) {
+        if (delta.minor > 0) {
+          envelopeInflow.set(
+            delta.lifetimeId,
+            (envelopeInflow.get(delta.lifetimeId) ?? 0) + delta.minor,
+          );
+        }
+      }
+    }
+    // Available per envelope: what it held before the day plus the day's inflows.
+    const envelopeAvailable = new Map();
+    for (const [lifetimeId, inflow] of envelopeInflow) {
+      envelopeAvailable.set(
+        lifetimeId,
+        balanceAt(lifetimeById.get(lifetimeId), date) + inflow,
+      );
+    }
+    // Available pool: what it held before the day plus the day's inflows.
+    let poolAvailable =
+      poolAt(date) +
+      candidates.reduce(
+        (sum, entry) => sum + Math.max(0, entry.transaction.poolDelta),
+        0,
+      );
+
+    const surviving = [];
+    for (const entry of candidates) {
+      const transaction = entry.transaction;
+      if (transaction.poolDelta < 0) {
+        const needed = -transaction.poolDelta;
+        if (poolAvailable < needed) {
+          pushIssue(
+            entry.node,
+            "error",
+            "pool-insufficient",
+            `${transaction.verb === "assign" ? "Assigning" : "Deallocating"} ${formatAmount(transaction.amount, precision)} on ${date}: only ${formatAmount(poolAvailable, precision)} is ${POOL_NAME}.`,
+          );
+          continue; // rejected: not applied to any balance
+        }
+        poolAvailable -= needed;
+      }
+
+      let blocked = null;
+      if (ENVELOPE_SUFFICIENT_VERBS.has(transaction.verb)) {
+        for (const delta of transaction.deltas) {
+          if (delta.minor >= 0) continue;
+          const needed = -delta.minor;
+          // A lifetime with no inflow that day still holds what it held before.
+          const available =
+            envelopeAvailable.get(delta.lifetimeId) ??
+            balanceAt(lifetimeById.get(delta.lifetimeId), date);
+          if (available < needed) {
+            blocked = { lifetimeId: delta.lifetimeId, available };
+            break;
+          }
+          envelopeAvailable.set(delta.lifetimeId, available - needed);
+        }
+      }
+      if (blocked) {
+        pushIssue(
+          entry.node,
+          "error",
+          "envelope-insufficient",
+          `${transaction.verb === "move" ? "Moving" : "Unassigning"} ${formatAmount(transaction.amount, precision)} on ${date}: only ${formatAmount(blocked.available, precision)} is available in "${lifetimeName(blocked.lifetimeId)}".`,
+        );
+        continue; // rejected: not applied to any balance
+      }
+      surviving.push(entry);
     }
 
+    for (const entry of surviving) {
+      const transaction = entry.transaction;
+      if (transaction.poolDelta !== 0) {
+        poolLedger.push({ date, delta: transaction.poolDelta });
+      }
+      const touched = new Set();
+      for (const delta of transaction.deltas) {
+        if (touched.has(delta.lifetimeId)) continue;
+        touched.add(delta.lifetimeId);
+        lifetimeById.get(delta.lifetimeId).events.push(transaction);
+      }
+      transactions.push(transaction);
+    }
+  }
+
+  for (const date of dates) {
+    applyDate(
+      date,
+      moneyNodes.filter((node) => node.date === date),
+    );
+
     for (const node of assertionNodes.filter((item) => item.date === date)) {
-      const name = positionalValue(node, "envelope");
+      const subject = positionalValue(node, "envelope");
+      const isPool = subject === POOL_NAME;
+      const label = isPool ? `the ${POOL_NAME} pool` : `"${subject}"`;
       const expected = parseAmountToken(positionalValue(node, "amount"), {
         precision,
         allowNegative: true,
       });
-      const lifetime = lifetimeAt(name, date);
-      if (!lifetime) {
-        const explanation = explainName(name, date);
+      const lifetime = isPool ? null : lifetimeAt(subject, date);
+      if (!isPool && !lifetime) {
+        const explanation = explainName(subject, date);
         pushIssue(
           node,
           "error",
           explanation.code,
-          `Cannot assert the balance of "${name}" on ${date}: ${explanation.message}`,
+          `Cannot assert the balance of "${subject}" on ${date}: ${explanation.message}`,
         );
         continue;
       }
@@ -634,12 +822,13 @@ export function evaluate(doc, options = {}) {
         pushIssue(node, "error", "amount", expected.reason);
         continue;
       }
-      const actual = balanceAt(lifetime, date);
+      const actual = isPool ? poolAt(date) : balanceAt(lifetime, date);
       const assertion = {
         line: node.line,
         node,
         date,
-        envelope: name,
+        envelope: subject,
+        pool: isPool,
         expected: expected.minor,
         actual,
         precision,
@@ -654,14 +843,14 @@ export function evaluate(doc, options = {}) {
           node,
           "warning",
           "assertion-unverifiable",
-          `The assertion for "${name}" on ${date} cannot be checked because of unsupported records.`,
+          `The assertion for ${label} on ${date} cannot be checked because of unsupported records.`,
         );
       } else if (!assertion.ok) {
         pushIssue(
           node,
           "warning",
           "assertion",
-          `Assertion failed for "${name}" on ${date}: expected ${formatAmount(expected.minor, precision)}, derived ${formatAmount(actual, precision)}.`,
+          `Assertion failed for ${label} on ${date}: expected ${formatAmount(expected.minor, precision)}, derived ${formatAmount(actual, precision)}.`,
         );
       }
     }
@@ -820,6 +1009,9 @@ export function evaluate(doc, options = {}) {
     unsupported: issues.filter((entry) => entry.severity === "unsupported"),
     incompleteFrom: incompleteFromDate(),
     unsupportedRecords,
+    pool: poolAt(today),
+    poolAt: (date) => poolAt(date),
+    identity: budgetIdentity(today),
     renames: [...renames],
     usedNames: new Set(nameIndex.keys()),
     possiblyAffectedEnvelopes: possiblyAffected,
@@ -983,9 +1175,11 @@ export function monthReport(model, month) {
       budget: null,
       available: 0,
       carriedIn: 0,
-      allocated: 0,
+      // Flow through the window: money assigned in, unassigned out, spent, and
+      // moved between envelopes.
+      assigned: 0,
+      unassigned: 0,
       spent: 0,
-      deallocated: 0,
       movedIn: 0,
       movedOut: 0,
       count: 0,
@@ -1033,14 +1227,14 @@ export function monthReport(model, month) {
         );
         if (!delta) continue;
         row.count += 1;
-        if (event.verb === "allocate") row.allocated += event.amount;
+        if (event.verb === "assign") row.assigned += event.amount;
+        else if (event.verb === "unassign") row.unassigned += event.amount;
         else if (event.verb === "spend") {
           row.spent += event.amount;
           if (!row.lastSpendDate || event.date > row.lastSpendDate) {
             row.lastSpendDate = event.date;
           }
-        } else if (event.verb === "deallocate") row.deallocated += event.amount;
-        else if (event.verb === "move") {
+        } else if (event.verb === "move") {
           if (delta.minor < 0) row.movedOut += -delta.minor;
           else row.movedIn += delta.minor;
         }
@@ -1052,6 +1246,16 @@ export function monthReport(model, month) {
   const transactions = model.transactions.filter(
     (event) => event.month === month && compareDates(event.date, cutoff) <= 0,
   );
+  // The pool is not an envelope, so its flow is reported separately.
+  const pool = { allocated: 0, assigned: 0, unassigned: 0, deallocated: 0 };
+  for (const event of model.transactions) {
+    if (event.month !== month || compareDates(event.date, cutoff) > 0) continue;
+    if (event.verb === "allocate") pool.allocated += event.amount;
+    else if (event.verb === "assign") pool.assigned += event.amount;
+    else if (event.verb === "unassign") pool.unassigned += event.amount;
+    else if (event.verb === "deallocate") pool.deallocated += event.amount;
+  }
+  pool.balance = model.poolAt(cutoff);
   const byAccount = new Map();
   for (const event of transactions) {
     if (event.verb !== "spend") continue;
@@ -1071,11 +1275,12 @@ export function monthReport(model, month) {
     dayOfMonth: Number(cutoff.slice(8, 10)),
     incomplete,
     rows,
+    pool,
     byAccount: [...byAccount.values()].sort((a, b) => b.spent - a.spent),
     totals: {
-      allocated: sumBy(rows, (row) => row.allocated),
+      assigned: sumBy(rows, (row) => row.assigned),
+      unassigned: sumBy(rows, (row) => row.unassigned),
       spent: sumBy(rows, (row) => row.spent),
-      deallocated: sumBy(rows, (row) => row.deallocated),
       available: sumBy(
         rows.filter((row) => row.active),
         (row) => row.available,

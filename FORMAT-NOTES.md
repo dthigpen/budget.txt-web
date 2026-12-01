@@ -18,19 +18,18 @@ locked periods, richer refund semantics, currency conversion.
 ## Open questions this app keeps running into
 
 1. **What a budget means, exactly.** The spec says a budget carries no period and
-   that a report must name the window it uses, but not whether the budget is a
-   _balance_ the envelope should hold for that window or an _amount of new money_
-   to put in. The app takes the first reading for a spending budget (fund the
-   window once, so leftovers reduce the gap and spending mid-window does not
-   re-fund) and the balance reading for a fund. One sentence in the spec would
-   settle it: _a budget is the amount the envelope should have available; tools
-   may frame it as spend progress or as a balance to reach, but must not treat it
-   as money that has been allocated._
-2. **Income and ready-to-assign.** Nothing records money arriving, so
-   `Σallocate − Σdeallocate` is net money _assigned_, not money _available to
-   assign_. The app shows what is in envelopes; it cannot show what is not yet
-   in one. An optional `income` verb (`income 2400 source=paycheck`) would close
-   this.
+   that a report must name the window it uses, but not whether it is a _balance_
+   the envelope should hold or an _amount of new money_ to add. The app takes the
+   balance reading for both kinds of budget — filling to a budget means
+   `budget - available`, so leftovers reduce the gap and mid-window spending does
+   not re-fund it — and the pool makes the second reading meaningless, because
+   money is only ever added by `assign`. One sentence in the spec would settle it:
+   _a budget is the amount the envelope should have available; tools may frame it
+   as spend progress or as a balance to reach._
+2. **Income and source tracking.** `allocate` is deliberately source-agnostic, and
+   the unassigned pool answers "how much is left to assign?" without it. Knowing
+   where money came from would be a reporting nicety (an optional `income` verb),
+   not a gap.
 3. **Periods.** `budget=500` has no period, so every report has to choose a
    window; the UI names the window it uses and never claims the budget _is_
    monthly. A budget that accumulates is settled (`accumulates=true`), but

@@ -14,7 +14,17 @@ import {
 } from "../store.js";
 import { Field, Modal, displayName } from "./bits.jsx";
 
-const EDITABLE_VERBS = ["spend", "allocate", "move", "deallocate"];
+const EDITABLE_VERBS = [
+  "spend",
+  "assign",
+  "unassign",
+  "move",
+  "allocate",
+  "deallocate",
+];
+
+/** Verbs that act on the budget boundary: no envelope field. */
+const BOUNDARY_VERBS = new Set(["allocate", "deallocate"]);
 
 export function TransactionDialog({ payload }) {
   const model = currentModel.value;
@@ -142,7 +152,7 @@ export function TransactionDialog({ payload }) {
     if (verb === "move") {
       if (!from || !to) return { error: "Choose both envelopes." };
       if (from === to) return { error: "Choose two different envelopes." };
-    } else if (!envelope) {
+    } else if (!BOUNDARY_VERBS.has(verb) && !envelope) {
       return { error: "Choose an envelope." };
     }
 
@@ -150,7 +160,7 @@ export function TransactionDialog({ payload }) {
     if (verb === "move") {
       values.from = from;
       values.to = to;
-    } else {
+    } else if (!BOUNDARY_VERBS.has(verb)) {
       values.envelope = envelope;
     }
     if (verb === "spend" && account.trim()) values.account = account.trim();
@@ -321,7 +331,7 @@ export function TransactionDialog({ payload }) {
           />
         </Field>
 
-        {verb === "move" ? (
+        {BOUNDARY_VERBS.has(verb) ? null : verb === "move" ? (
           <>
             <Field label="From envelope">
               <select

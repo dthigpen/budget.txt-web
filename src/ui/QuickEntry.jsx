@@ -85,7 +85,7 @@ export function QuickEntry() {
     const verbLabel =
       result.draft.verb === "spend"
         ? "Spent"
-        : result.draft.verb === "allocate"
+        : result.draft.verb === "assign"
           ? "Allocated"
           : result.draft.verb === "move"
             ? "Moved"

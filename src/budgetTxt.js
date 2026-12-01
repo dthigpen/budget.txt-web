@@ -32,16 +32,25 @@ export const ENVELOPE_ACCUMULATES = "accumulates";
 /** A keyword reserved by the period extension: recognised, not applied yet. */
 export const ENVELOPE_PERIOD = "period";
 
+/** The reserved word that names the unallocated pool in assertions. */
+export const POOL_NAME = "unassigned";
+
 /** Verb schemas: positional arguments in order, plus core keywords. */
 export const VERBS = {
   allocate: {
     label: "Allocate",
-    help: "Add money to an envelope from outside the budget.",
+    help: "Bring money into the budget, increasing the unallocated pool.",
+    args: [{ name: "amount", kind: "amount" }],
+    keywords: ["note", "currency"],
+  },
+  assign: {
+    label: "Assign",
+    help: "Give money in the unallocated pool a purpose.",
     args: [
       { name: "envelope", kind: "name" },
       { name: "amount", kind: "amount" },
     ],
-    keywords: ["note", "currency"],
+    keywords: ["note"],
   },
   spend: {
     label: "Spend",
@@ -52,13 +61,19 @@ export const VERBS = {
     ],
     keywords: ["account", "merchant", "note", "currency"],
   },
-  deallocate: {
-    label: "Deallocate",
-    help: "Remove money from an envelope's allocation and the budget.",
+  unassign: {
+    label: "Unassign",
+    help: "Return assigned money from an envelope to the unallocated pool.",
     args: [
       { name: "envelope", kind: "name" },
       { name: "amount", kind: "amount" },
     ],
+    keywords: ["note"],
+  },
+  deallocate: {
+    label: "Deallocate",
+    help: "Take money out of the budget, decreasing the unallocated pool.",
+    args: [{ name: "amount", kind: "amount" }],
     keywords: ["note", "currency"],
   },
   move: {
@@ -92,9 +107,10 @@ export const VERBS = {
   },
   balance: {
     label: "Balance",
-    help: "Assert an envelope's available balance at the end of a date.",
+    help: "Assert a derived balance: an envelope's, or the unallocated pool's.",
     args: [
-      { name: "envelope", kind: "name" },
+      // The reserved word `unassigned` addresses the pool here.
+      { name: "envelope", kind: "balance-subject" },
       { name: "amount", kind: "signed-amount" },
     ],
     keywords: ["note"],
@@ -286,6 +302,12 @@ export function nameIssue(name) {
     return {
       severity: "error",
       message: `Envelope names cannot be "${CLEAR_SENTINEL}".`,
+    };
+  }
+  if (name === POOL_NAME) {
+    return {
+      severity: "error",
+      message: `"${POOL_NAME}" names the unallocated pool and cannot be an envelope name.`,
     };
   }
   if (!KEBAB.test(name) && /^[\x20-\x7e]+$/.test(name)) {
@@ -539,6 +561,12 @@ function attachSchema(node, schema) {
       }
     }
     if (spec.kind === "name") {
+      const problem = nameIssue(positional.value);
+      if (problem) {
+        node.issues.push(issue(problem.severity, "name", problem.message));
+      }
+    }
+    if (spec.kind === "balance-subject" && positional.value !== POOL_NAME) {
       const problem = nameIssue(positional.value);
       if (problem) {
         node.issues.push(issue(problem.severity, "name", problem.message));

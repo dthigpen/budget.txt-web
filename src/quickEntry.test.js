@@ -62,12 +62,24 @@ test("preserves unknown keywords for the record", () => {
 });
 
 test("switches verbs with words and the + shortcut", () => {
-  assert.equal(parse("groceries +500").draft.verb, "allocate");
-  assert.equal(parse("+500 groceries").draft.verb, "allocate");
-  assert.equal(parse("allocate groceries 500").draft.verb, "allocate");
+  // `+` with an envelope assigns from the pool; on its own it brings money in.
+  assert.equal(parse("groceries +500").draft.verb, "assign");
+  assert.equal(parse("+500 groceries").draft.verb, "assign");
+  assert.equal(parse("+2500").draft.verb, "allocate");
+  assert.equal(parse("+2500 note=paycheck").draft.values.note, "paycheck");
+  assert.equal(parse("assign groceries 500").draft.verb, "assign");
+  assert.equal(parse("allocate 2500").draft.verb, "allocate");
+  assert.equal(parse("unassign groceries 50").draft.verb, "unassign");
+  assert.equal(parse("deallocate 250").draft.verb, "deallocate");
   assert.equal(parse("groceries 500").draft.verb, "spend");
-  assert.equal(parse("deallocate travel 20").draft.verb, "deallocate");
   assert.equal(parse("mv groceries travel 50").draft.verb, "move");
+});
+
+test("boundary verbs need no envelope, and envelope verbs still do", () => {
+  assert.deepEqual(parse("+2500").draft.values, { amount: "2500.00" });
+  assert.deepEqual(parse("deallocate 250").draft.values, { amount: "250.00" });
+  assert.match(parse("500").error, /No amount found|Which envelope/);
+  assert.match(parse("42 grocery").error, /No envelope called/);
 });
 
 test("parses moves in either order, with or without 'to'", () => {

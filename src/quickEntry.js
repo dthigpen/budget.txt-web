@@ -32,17 +32,20 @@ const VERB_ALIASES = {
   spend: "spend",
   buy: "spend",
   paid: "spend",
+  assign: "assign",
+  fund: "assign",
   allocate: "allocate",
   alloc: "allocate",
-  fund: "allocate",
-  budget: "allocate",
   move: "move",
   mv: "move",
   shift: "move",
+  unassign: "unassign",
   deallocate: "deallocate",
   dealloc: "deallocate",
-  withdraw: "deallocate",
 };
+
+/** Verbs that act on the budget boundary, with no envelope. */
+const BOUNDARY_VERBS = new Set(["allocate", "deallocate"]);
 
 /** A token that could be an amount (never "aisle2" or a note word). */
 const AMOUNT_LIKE = /^[+$(-]?\.?\d/;
@@ -144,10 +147,12 @@ export function parseQuickEntry(input, options = {}) {
       error: "Use a positive amount; pick the verb that matches the direction.",
     };
   }
-  if (plusPrefix && !explicitVerb) verb = "allocate";
+  // A `+` means money going into an envelope from the pool when an envelope
+  // follows, and money being brought into the budget when nothing does.
+  if (plusPrefix && !explicitVerb) verb = "assign";
 
   const order = amountPosition === 0 ? "amount-first" : "subject-first";
-  let envelopeCount = verb === "move" ? 2 : 1;
+  let envelopeCount = BOUNDARY_VERBS.has(verb) ? 0 : verb === "move" ? 2 : 1;
   const values = { amount: formatAmount(amount.minor, precision) };
   const extras = [];
   let matchedEnvelope = null;
@@ -161,6 +166,8 @@ export function parseQuickEntry(input, options = {}) {
     let suggestions = [];
     while (names.length < count && index < until) {
       const token = rest[index];
+      // Keyword arguments and @accounts belong to the tail, not to envelopes.
+      if (keywordOf(token)) break;
       if (
         verb === "move" &&
         names.length === 1 &&
@@ -169,6 +176,15 @@ export function parseQuickEntry(input, options = {}) {
         index += 1;
         continue;
       }
+      if (count === 0)
+        return {
+          names: [],
+          nextIndex: from,
+          leftover: until - from,
+          leftoverTokens: [],
+          unknown: null,
+          suggestions: [],
+        };
       const room = Math.min(3, until - index);
       const match = matchEnvelopeTokens(rest, envelopes, index, room, aliases);
       if (match) {
@@ -235,14 +251,26 @@ export function parseQuickEntry(input, options = {}) {
   }
 
   if (resolvedNames.length < envelopeCount) {
-    return {
-      ...empty,
-      error:
-        verb === "move"
-          ? "A move needs two envelopes: move groceries dining 50.00"
-          : "Which envelope? For example groceries 42.18",
-      order,
-    };
+    // `+2500` with no envelope brings money into the budget rather than
+    // assigning it: the pool is the only place an amount can go on its own.
+    if (
+      plusPrefix &&
+      !explicitVerb &&
+      verb === "assign" &&
+      resolvedNames.length === 0
+    ) {
+      verb = "allocate";
+      envelopeCount = 0;
+    } else {
+      return {
+        ...empty,
+        error:
+          verb === "move"
+            ? "A move needs two envelopes: move groceries dining 50.00"
+            : "Which envelope? For example groceries 42.18",
+        order,
+      };
+    }
   }
 
   // Only the subject-first order has tokens that cannot be note text: words
@@ -268,7 +296,7 @@ export function parseQuickEntry(input, options = {}) {
         order,
       };
     }
-  } else {
+  } else if (resolvedNames.length > 0) {
     [values.envelope] = resolvedNames;
   }
 
@@ -293,7 +321,10 @@ export function parseQuickEntry(input, options = {}) {
       continue;
     }
     if (token.value.startsWith("@") && token.value.length > 1) {
-      account = token.value.slice(1);
+      // Only a spend carries a payment account; elsewhere the token would be
+      // dropped, so it stays as note text instead.
+      if (verb === "spend") account = token.value.slice(1);
+      else noteParts.push(token.value);
       continue;
     }
     noteParts.push(token.value);
@@ -330,4 +361,4 @@ export function parseQuickEntry(input, options = {}) {
 
 /** Short help text for the quick-entry bar. */
 export const QUICK_ENTRY_HINT =
-  "groceries 42.18  ·  groceries +500  ·  groceries dining 50  ·  @visa for an account";
+  "groceries 42.18  ·  +2500 to bring money in  ·  groceries +500 to assign it  ·  @visa for an account";

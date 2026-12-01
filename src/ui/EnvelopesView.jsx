@@ -41,7 +41,7 @@ export function EnvelopesView() {
       row.active &&
       row.budget !== null &&
       !row.accumulates &&
-      row.carriedIn + row.allocated === 0 &&
+      row.carriedIn + row.assigned === 0 &&
       row.spent === 0,
   );
   const unfundedTotal = unfundedRows.reduce((sum, row) => sum + row.budget, 0);
@@ -89,6 +89,21 @@ export function EnvelopesView() {
     <section class="envelopes-view" aria-label="Envelopes">
       <div class="summary-band">
         <Stat
+          label="Unassigned"
+          value={
+            <Money
+              minor={model.pool}
+              precision={model.precision}
+              currency={model.fileCurrency}
+            />
+          }
+          detail={
+            report && report.pool.allocated > 0
+              ? `${formatMoney(report.pool.allocated, model.precision, model.fileCurrency)} brought in this window`
+              : "money with no purpose yet"
+          }
+        />
+        <Stat
           label="Available"
           tone={overspent.length > 0 ? "alert" : ""}
           value={
@@ -122,17 +137,6 @@ export function EnvelopesView() {
               ? `of ${formatMoney(report.totals.spendingTargets, model.precision, model.fileCurrency)} budgeted`
               : "nothing budgeted yet"
           }
-        />
-        <Stat
-          label="Allocated"
-          value={
-            <Money
-              minor={report?.totals.allocated ?? 0}
-              precision={model.precision}
-              currency={model.fileCurrency}
-            />
-          }
-          detail={monthLabel(selectedMonth)}
         />
         {report && report.totals.fundCount > 0 ? (
           <Stat
@@ -180,6 +184,8 @@ export function EnvelopesView() {
 
       {model.totals.budgetedCount > 0 ? (
         <p class="view-caption">
+          Money is brought in with <code>allocate</code> and given a purpose
+          with <code>assign</code>; whatever is unassigned waits in the pool.
           Spending budgets are compared against{" "}
           <strong>{monthLabel(selectedMonth)}</strong>. A budget has no period
           in the file unless it is marked <code>accumulates=true</code>, which
@@ -224,8 +230,7 @@ export function EnvelopesView() {
           const isFund = envelope.accumulates;
           // Nothing carried in, nothing allocated and nothing spent: the budget
           // is a plan with no money behind it yet, which is not "left to spend".
-          const fundedThisWindow =
-            (row?.carriedIn ?? 0) + (row?.allocated ?? 0);
+          const fundedThisWindow = (row?.carriedIn ?? 0) + (row?.assigned ?? 0);
           const unfunded = !isFund && fundedThisWindow === 0 && spent === 0;
           return (
             <button
@@ -337,8 +342,8 @@ export function EnvelopesView() {
               ) : (
                 <span class="envelope-card-meta">
                   <span>
-                    {row?.allocated
-                      ? `${formatMoney(row.allocated, model.precision, model.fileCurrency)} in`
+                    {row?.assigned
+                      ? `${formatMoney(row.assigned, model.precision, model.fileCurrency)} in`
                       : "No budget set"}
                   </span>
                   <span>

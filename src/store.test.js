@@ -13,6 +13,8 @@ import {
   currentModel,
   dismissExportReminder,
   dismissNotice,
+  closeEnvelope,
+  distribute,
   documents,
   envelopeAliases,
   exportReminders,
@@ -161,7 +163,8 @@ test("defineEnvelope writes a rename as one definition line", () => {
       "!options version=1.0",
       "!options currency=USD",
       "2026-01-01 envelope groceries budget=650.00",
-      "2026-02-01 allocate groceries 650.00",
+      "2026-02-01 allocate 1000000.00",
+      "2026-02-01 assign groceries 650.00",
       "",
     ].join("\n"),
     { label: "seed", undoable: false },
@@ -177,7 +180,7 @@ test("defineEnvelope writes a rename as one definition line", () => {
     /^\d{4}-\d{2}-\d{2} envelope food formerly=groceries budget=700\.00$/,
   );
   // The earlier records keep the name they were written with.
-  assert.ok(currentContent.value.includes("allocate groceries 650.00"));
+  assert.ok(currentContent.value.includes("assign groceries 650.00"));
   const model = currentModel.value;
   assert.equal(model.envelopes.length, 1);
   assert.equal(model.envelopes[0].name, "food");
@@ -204,6 +207,74 @@ test("former names resolve to the current name for quick entry", () => {
     groceries: "provisions",
     food: "provisions",
   });
+});
+
+test("distribute writes one allocate and one assign per envelope", () => {
+  reset();
+  setContent(
+    FILE_KEY,
+    [
+      "!options version=1.0",
+      "!options currency=USD",
+      "2026-01-01 envelope groceries budget=650.00",
+      "2026-01-01 envelope dining budget=180.00",
+      "",
+    ].join("\n"),
+    { label: "seed", undoable: false },
+  );
+
+  distribute("2026-11-01", {
+    allocateMinor: 100000,
+    entries: [
+      { envelope: "groceries", minor: 65000 },
+      { envelope: "dining", minor: 35000 },
+    ],
+    note: "November funding",
+  });
+
+  const lines = currentContent.value.split("\n");
+  assert.equal(
+    lines.at(-4),
+    '2026-11-01 allocate 1000.00 note="November funding"',
+  );
+  assert.equal(lines.at(-3), "2026-11-01 assign groceries 650.00");
+  assert.equal(lines.at(-2), "2026-11-01 assign dining 350.00");
+
+  const model = currentModel.value;
+  assert.equal(model.pool, 0, "the allocation was fully assigned");
+  assert.equal(model.envelopeByName.get("groceries").available, 65000);
+  assert.equal(model.identity.holds, true);
+});
+
+test("closing can return the remainder to the pool", () => {
+  reset();
+  setContent(
+    FILE_KEY,
+    [
+      "!options version=1.0",
+      "!options currency=USD",
+      "2026-01-01 envelope vacation budget=500.00",
+      "2026-01-01 allocate 1000000.00",
+      "2026-01-01 assign vacation 500.00",
+      "2026-01-01 spend vacation 200.00",
+      "",
+    ].join("\n"),
+    { label: "seed", undoable: false },
+  );
+
+  closeEnvelope("vacation", { returnRemainder: true });
+  const lines = currentContent.value.split("\n");
+  assert.match(
+    lines.at(-3),
+    /^\d{4}-\d{2}-\d{2} unassign vacation 300\.00 note="Remainder on close"$/,
+  );
+  assert.match(lines.at(-2), /^\d{4}-\d{2}-\d{2} close envelope vacation$/);
+
+  const model = currentModel.value;
+  assert.deepEqual(model.errors, []);
+  // 1,000,000 allocated, 500 assigned, 200 spent, then 300 back to the pool.
+  assert.equal(model.pool, 99980000, "the remainder came back to the pool");
+  assert.equal(model.envelopeByName.get("vacation").active, false);
 });
 
 test("a refused write is reported and the change stays exportable", () => {

@@ -71,12 +71,14 @@ export function sampleBudget(today = todayISO()) {
 
   for (const envelope of envelopes) {
     lines.push(
-      `${monthStart(previous)} allocate ${envelope.name} ${envelope.allocate}`,
+      `${monthStart(previous)} assign ${envelope.name} ${envelope.allocate}`,
     );
   }
   lines.push("");
 
   lines.push(
+    `${monthStart(previous)} allocate 3600.00 note="Monthly funding"`,
+    "",
     `${dayOf(previous, 1)} spend rent 1650.00 account=checking`,
     `${dayOf(previous, 9)} spend groceries 212.40 account=visa merchant="Whole Foods Market"`,
     `${dayOf(previous, 14)} spend dining 96.20 account=visa merchant="Corner Cafe"`,
@@ -89,14 +91,15 @@ export function sampleBudget(today = todayISO()) {
   // The current month: a redefined budget, fresh allocations, some spending.
   lines.push(
     `${monthStart(month)} envelope groceries budget=750.00 note="Costs crept up in the autumn"`,
-    `${monthStart(month)} allocate rent 1650.00`,
-    `${monthStart(month)} allocate groceries 750.00`,
-    `${monthStart(month)} allocate dining 180.00`,
-    `${monthStart(month)} allocate transport 120.00`,
-    `${monthStart(month)} allocate utilities 160.00`,
-    `${monthStart(month)} allocate savings 400.00`,
-    `${monthStart(month)} allocate fun 100.00`,
-    `${monthStart(month)} allocate car-repairs 150.00`,
+    `${monthStart(month)} allocate 3700.00 note="Monthly funding"`,
+    `${monthStart(month)} assign rent 1650.00`,
+    `${monthStart(month)} assign groceries 750.00`,
+    `${monthStart(month)} assign dining 180.00`,
+    `${monthStart(month)} assign transport 120.00`,
+    `${monthStart(month)} assign utilities 160.00`,
+    `${monthStart(month)} assign savings 400.00`,
+    `${monthStart(month)} assign fun 100.00`,
+    `${monthStart(month)} assign car-repairs 150.00`,
     `${dayOf(month, recent(20))} spend rent 1650.00 account=checking`,
     "",
   );

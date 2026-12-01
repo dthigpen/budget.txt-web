@@ -25,7 +25,8 @@ const available = (result, name) =>
 test("derives available balances from the event stream", () => {
   const result = model(`${header}
 2026-01-01 envelope groceries budget=450.00
-2026-09-01 allocate groceries 500.00
+2026-09-01 allocate 1000000.00
+2026-09-01 assign groceries 500.00
 2026-09-03 spend groceries 42.18
 2026-09-08 spend groceries 7.82
 `);
@@ -35,14 +36,15 @@ test("derives available balances from the event stream", () => {
   assert.equal(available(result, "groceries"), 45000);
   assert.equal(result.envelopeByName.get("groceries").budget, 45000);
   assert.equal(result.totals.available, 45000);
-  assert.equal(result.transactions.length, 3);
+  assert.equal(result.transactions.length, 4);
   assert.equal(result.totals.incomplete, false);
 });
 
 test("budget target and available balance are independent", () => {
   const result = model(`${header}
 2026-01-01 envelope groceries budget=500.00
-2026-01-01 allocate groceries 400.00
+2026-01-01 allocate 1000000.00
+2026-01-01 assign groceries 400.00
 2026-01-03 spend groceries 250.00
 `);
   const view = result.envelopeByName.get("groceries");
@@ -53,7 +55,8 @@ test("budget target and available balance are independent", () => {
 test("negative balances are valid but counted", () => {
   const result = model(`${header}
 2026-01-01 envelope groceries budget=50.00
-2026-01-01 allocate groceries 50.00
+2026-01-01 allocate 1000000.00
+2026-01-01 assign groceries 50.00
 2026-01-05 spend groceries 200.00
 `);
   assert.deepEqual(result.errors, []);
@@ -113,7 +116,8 @@ test("accumulates=true switches the comparison to the balance", () => {
   const result = model(`${header}
 2026-01-01 envelope insurance budget=1450.00 accumulates=true
 2026-01-01 envelope groceries budget=650.00
-2026-02-01 allocate insurance 900.00
+2026-02-01 allocate 1000000.00
+2026-02-01 assign insurance 900.00
 2026-02-05 spend insurance 120.00
 `);
   assert.deepEqual(result.errors, []);
@@ -189,7 +193,8 @@ test("funds are not summed into the window's spending targets", () => {
     `${header}
 2026-01-01 envelope groceries budget=650.00
 2026-01-01 envelope insurance budget=1450.00 accumulates=true
-2026-01-01 allocate insurance 900.00
+2026-01-01 allocate 1000000.00
+2026-01-01 assign insurance 900.00
 2026-09-02 spend groceries 100.00
 `,
     { today: "2026-09-15" },
@@ -219,8 +224,9 @@ test("a quoted none is literal text, not a clear", () => {
 test("a later definition after a close starts a new lifetime with no inheritance", () => {
   const result = model(`${header}
 2026-01-01 envelope vacation budget=1000.00 note="Summer"
-2026-03-01 allocate vacation 1000.00
-2026-04-01 deallocate vacation 1000.00
+2026-03-01 allocate 1000000.00
+2026-03-01 assign vacation 1000.00
+2026-04-01 unassign vacation 1000.00
 2026-04-01 close envelope vacation
 2026-06-01 envelope vacation budget=1500.00
 `);
@@ -236,7 +242,8 @@ test("a later definition after a close starts a new lifetime with no inheritance
 test("closing a nonzero envelope is an error", () => {
   const result = model(`${header}
 2026-01-01 envelope vacation
-2026-03-01 allocate vacation 100.00
+2026-03-01 allocate 1000000.00
+2026-03-01 assign vacation 100.00
 2026-04-01 close envelope vacation
 `);
   const error = result.errors.find((entry) => entry.code === "close-balance");
@@ -247,13 +254,27 @@ test("closing a nonzero envelope is an error", () => {
 test("events before a definition or after a close are errors", () => {
   const result = model(`${header}
 2026-05-01 envelope groceries
-2026-04-01 allocate groceries 10.00
+2026-04-01 assign groceries 10.00
 2026-05-15 close envelope groceries
 2026-06-01 spend groceries 5.00
 `);
   const codes = result.errors.map((error) => error.code);
   assert.ok(codes.includes("inactive-envelope"));
   assert.equal(result.transactions.length, 0);
+});
+
+test("allocate needs no envelope, and does not create one", () => {
+  const result = model(`${header}
+2026-01-01 allocate 100.00
+2026-02-01 assign groceries 50.00
+`);
+  // The allocation is valid on its own; the assignment to an undefined
+  // envelope is not.
+  assert.equal(result.transactions.length, 1);
+  assert.equal(result.transactions[0].verb, "allocate");
+  assert.equal(result.pool, 10000);
+  assert.ok(result.errors.some((error) => error.code === "unknown-envelope"));
+  assert.equal(result.envelopes.length, 0);
 });
 
 test("unknown envelopes are reported with a helpful code", () => {
@@ -268,31 +289,50 @@ test("same-day record order does not change the result", () => {
   const a = model(`${header}
 2026-01-01 envelope entertainment budget=100.00
 2026-09-30 spend entertainment 50.00
-2026-09-30 allocate entertainment 100.00
+2026-09-30 allocate 1000000.00
+2026-09-30 assign entertainment 100.00
 `);
   const b = model(`${header}
 2026-01-01 envelope entertainment budget=100.00
-2026-09-30 allocate entertainment 100.00
+2026-09-30 allocate 1000000.00
+2026-09-30 assign entertainment 100.00
 2026-09-30 spend entertainment 50.00
 `);
   assert.equal(a.totals.available, b.totals.available);
   assert.equal(a.totals.available, 5000);
 });
 
-test("moves transfer money and may overdraw the source", () => {
-  const result = model(`${header}
+test("moves transfer money and may not overdraw the source", () => {
+  const ok = model(`${header}
 2026-01-01 envelope groceries
 2026-01-01 envelope dining
-2026-01-01 allocate groceries 50.00
+2026-01-01 allocate 1000000.00
+2026-01-01 assign groceries 80.00
 2026-02-01 move groceries dining 80.00
 `);
-  assert.deepEqual(result.errors, []);
-  assert.equal(available(result, "groceries"), -3000);
-  assert.equal(available(result, "dining"), 8000);
-  const move = result.transactions.at(-1);
+  assert.deepEqual(ok.errors, []);
+  assert.equal(available(ok, "groceries"), 0);
+  assert.equal(available(ok, "dining"), 8000);
+  const move = ok.transactions.at(-1);
   assert.equal(move.verb, "move");
   assert.equal(move.from, "groceries");
   assert.equal(move.to, "dining");
+
+  // The source must hold the amount, so a deficit cannot be carried across.
+  const over = model(`${header}
+2026-01-01 envelope groceries
+2026-01-01 envelope dining
+2026-01-01 allocate 1000000.00
+2026-01-01 assign groceries 50.00
+2026-02-01 move groceries dining 80.00
+`);
+  const error = over.errors.find(
+    (entry) => entry.code === "envelope-insufficient",
+  );
+  assert.ok(error);
+  assert.match(error.message, /only 50\.00 is available/);
+  assert.equal(available(over, "groceries"), 5000);
+  assert.equal(available(over, "dining"), 0);
 });
 
 test("moving to the same envelope is rejected", () => {
@@ -307,7 +347,8 @@ test("moving to the same envelope is rejected", () => {
 test("balance assertions never change state and report mismatches", () => {
   const result = model(`${header}
 2026-01-01 envelope entertainment
-2026-01-05 allocate entertainment 50.00
+2026-01-05 allocate 1000000.00
+2026-01-05 assign entertainment 50.00
 2026-01-31 balance entertainment 50.00
 2026-02-01 balance entertainment 40.00
 `);
@@ -331,7 +372,8 @@ test("a negative balance assertion is allowed", () => {
 test("zero amounts are accepted and change nothing", () => {
   const result = model(`${header}
 2026-01-01 envelope groceries
-2026-01-02 allocate groceries 0.00
+2026-01-02 allocate 1000000.00
+2026-01-02 assign groceries 0.00
 2026-01-02 spend groceries 0.00
 `);
   assert.deepEqual(result.errors, []);
@@ -342,8 +384,10 @@ test("month reports separate flows from balances", () => {
   const text = `${header}
 2026-01-01 envelope groceries budget=500.00
 2026-01-01 envelope dining budget=200.00
-2026-01-01 allocate groceries 500.00
-2026-01-01 allocate dining 200.00
+2026-01-01 allocate 1000000.00
+2026-01-01 assign groceries 500.00
+2026-01-01 allocate 1000000.00
+2026-01-01 assign dining 200.00
 2026-09-02 spend groceries 42.18 account=mastercard merchant="Whole Foods"
 2026-09-05 spend dining 27.18 account=mastercard
 2026-09-08 move groceries dining 50.00
@@ -351,7 +395,7 @@ test("month reports separate flows from balances", () => {
   const result = model(text, { today: "2026-09-15" });
   const report = monthReport(result, "2026-09");
   assert.equal(report.totals.spent, 6936);
-  assert.equal(report.totals.allocated, 0);
+  assert.equal(report.totals.assigned, 0);
   const groceries = report.rows.find((row) => row.name === "groceries");
   assert.equal(groceries.spent, 4218);
   assert.equal(groceries.movedOut, 5000);
@@ -388,9 +432,10 @@ test("future-dated records are excluded from a month's flows", () => {
 test("closed envelopes stay in historical month reports", () => {
   const text = `${header}
 2026-01-01 envelope holiday budget=300.00
-2026-02-01 allocate holiday 300.00
+2026-02-01 allocate 1000000.00
+2026-02-01 assign holiday 300.00
 2026-02-10 spend holiday 120.00
-2026-02-28 deallocate holiday 180.00
+2026-02-28 unassign holiday 180.00
 2026-02-28 close envelope holiday
 `;
   const result = model(text, { today: "2026-03-05" });
@@ -407,29 +452,33 @@ test("closed envelopes stay in historical month reports", () => {
 test("a month row knows what the envelope carried in", () => {
   const text = `${header}
 2026-01-01 envelope groceries budget=250.00
-2026-09-05 allocate groceries 100.00
+2026-09-05 allocate 1000000.00
+2026-09-05 assign groceries 100.00
 2026-09-20 spend groceries 40.00
-2026-10-02 allocate groceries 150.00
+2026-10-02 allocate 1000000.00
+2026-10-02 assign groceries 150.00
 `;
   const result = model(text, { today: "2026-10-15" });
   const september = monthReport(result, "2026-09");
   const row = september.rows.find((entry) => entry.name === "groceries");
   assert.equal(row.carriedIn, 0, "a new envelope carries nothing in");
-  assert.equal(row.allocated, 10000);
+  assert.equal(row.assigned, 10000);
   assert.equal(row.spent, 4000);
 
   const october = monthReport(result, "2026-10");
   const next = october.rows.find((entry) => entry.name === "groceries");
   assert.equal(next.carriedIn, 6000, "100 allocated less 40 spent");
-  assert.equal(next.allocated, 15000);
+  assert.equal(next.assigned, 15000);
   assert.equal(next.available, 21000);
 });
 
 test("an envelope defined inside a month carries nothing in", () => {
   const text = `${header}
 2026-09-10 envelope groceries budget=250.00
-2026-09-12 allocate groceries 250.00
-2026-10-01 allocate groceries 50.00
+2026-09-12 allocate 1000000.00
+2026-09-12 assign groceries 250.00
+2026-10-01 allocate 1000000.00
+2026-10-01 assign groceries 50.00
 `;
   const result = model(text, { today: "2026-10-15" });
   assert.equal(
@@ -443,7 +492,8 @@ test("an envelope defined inside a month carries nothing in", () => {
 test("daily balances follow the running total", () => {
   const text = `${header}
 2026-01-01 envelope groceries
-2026-09-01 allocate groceries 100.00
+2026-09-01 allocate 1000000.00
+2026-09-01 assign groceries 100.00
 2026-09-03 spend groceries 40.00
 `;
   const result = model(text, { today: "2026-09-05" });
@@ -507,7 +557,8 @@ test("bounded precision is enforced per currency", () => {
 
 test("a missing currency is reported and figures are unverified", () => {
   const result = model(`2026-01-01 envelope groceries
-2026-02-01 allocate groceries 12.50
+2026-02-01 allocate 1000000.00
+2026-02-01 assign groceries 12.50
 2026-02-02 spend groceries 2.50
 `);
   assert.equal(result.currencyStatus, "missing");
@@ -526,7 +577,8 @@ test("a missing currency is reported and figures are unverified", () => {
 test("an unknown currency is reported rather than assumed to be two decimals", () => {
   const result = model(`!options currency=XYZ
 2026-01-01 envelope groceries
-2026-02-01 allocate groceries 12.500
+2026-02-01 allocate 1000000.00
+2026-02-01 assign groceries 12.500
 `);
   assert.equal(result.currencyStatus, "unsupported");
   assert.equal(result.precision, 3);
@@ -560,24 +612,27 @@ test("an event cannot name a currency other than the file's", () => {
 test("unsupported verbs are reported and never evaluated", () => {
   const result = model(`${header}
 2026-01-01 envelope groceries
-2026-02-01 allocate groceries 100.00
+2026-02-01 allocate 1000000.00
+2026-02-01 assign groceries 100.00
 2026-02-02 reinvest groceries 50.00 fund=emergency
 `);
   const unsupported = result.unsupported.find(
     (entry) => entry.code === "unknown-verb",
   );
   assert.ok(unsupported);
-  assert.equal(unsupported.line, 5);
+  assert.equal(unsupported.line, 6);
   // The record is not evaluated, so the balance contains only known records.
   assert.equal(available(result, "groceries"), 10000);
-  assert.equal(result.transactions.length, 1);
+  // The allocation and the assignment, but not the unsupported verb.
+  assert.equal(result.transactions.length, 2);
 });
 
 test("figures from the first unsupported record onward are incomplete", () => {
   const result = model(
     `${header}
 2026-01-01 envelope groceries
-2026-02-01 allocate groceries 100.00
+2026-02-01 allocate 1000000.00
+2026-02-01 assign groceries 100.00
 2026-03-01 reinvest groceries 50.00
 `,
     { today: "2026-04-01" },
@@ -597,7 +652,8 @@ test("a malformed dated record makes the whole file incomplete", () => {
   const result = model(`${header}
 2026-01-01 envelope groceries
 2026-02-30 spend groceries 50.00
-2026-04-01 allocate groceries 10.00
+2026-04-01 allocate 1000000.00
+2026-04-01 assign groceries 10.00
 `);
   assert.equal(result.incompleteFrom, "");
   assert.equal(result.totals.incomplete, true);
@@ -618,10 +674,11 @@ test("assertions and closes that depend on unsupported records are not judged", 
   const result = model(
     `${header}
 2026-01-01 envelope vacation
-2026-02-01 allocate vacation 100.00
+2026-02-01 allocate 1000000.00
+2026-02-01 assign vacation 100.00
 2026-02-02 mystery vacation 100.00
 2026-03-01 balance vacation 100.00
-2026-03-02 deallocate vacation 100.00
+2026-03-02 unassign vacation 100.00
 2026-03-02 close envelope vacation
 `,
     { today: "2026-03-05" },
@@ -645,7 +702,8 @@ test("a version this tool does not implement marks results incomplete", () => {
   const result = model(`!options version=1.1
 !options currency=USD
 2026-01-01 envelope groceries
-2026-02-01 allocate groceries 10.00
+2026-02-01 allocate 1000000.00
+2026-02-01 assign groceries 10.00
 `);
   assert.ok(
     result.unsupported.some((entry) => entry.code === "version-unsupported"),
@@ -689,12 +747,15 @@ test("notes are excluded when their line is invalid", () => {
 
 const renameFixture = `${header}
 2026-01-01 envelope groceries budget=650.00
-2026-02-01 allocate groceries 650.00
+2026-02-01 allocate 1000000.00
+2026-02-01 assign groceries 650.00
 2026-02-14 spend groceries 84.20 account=visa
 
 2026-03-01 envelope food formerly=groceries budget=700.00
 
-2026-03-02 allocate food 700.00
+2026-03-02 allocate 1000000.00
+
+2026-03-02 assign food 700.00
 2026-03-20 spend food 91.10 account=visa
 
 2026-06-01 envelope provisions formerly=food
@@ -859,12 +920,14 @@ test("renaming reports each way it can fail", () => {
 test("closing uses the current name, and a former name can be reused later", () => {
   const result = model(`${header}
 2026-01-01 envelope groceries
-2026-02-01 allocate groceries 100.00
+2026-02-01 allocate 1000000.00
+2026-02-01 assign groceries 100.00
 2026-03-01 envelope food formerly=groceries
-2026-04-01 deallocate food 100.00
+2026-04-01 unassign food 100.00
 2026-04-01 close envelope food
 2026-06-01 envelope groceries
-2026-06-02 allocate groceries 5.00
+2026-06-02 allocate 1000000.00
+2026-06-02 assign groceries 5.00
 `);
   assert.deepEqual(result.errors, []);
   // The renamed envelope (now closed) and a new one that reused the old name.
@@ -882,7 +945,8 @@ test("closing uses the current name, and a former name can be reused later", () 
 test("assertions use the name valid on their date", () => {
   const result = model(`${header}
 2026-01-01 envelope groceries
-2026-02-01 allocate groceries 100.00
+2026-02-01 allocate 1000000.00
+2026-02-01 assign groceries 100.00
 2026-03-01 envelope food formerly=groceries
 2026-03-01 balance groceries 100.00
 2026-03-31 balance food 100.00
@@ -900,7 +964,8 @@ test("assertions use the name valid on their date", () => {
 test("nothing is incomplete in an ordinary well-formed file", () => {
   const result = model(`${header}
 2026-01-01 envelope groceries budget=100.00
-2026-02-01 allocate groceries 100.00
+2026-02-01 allocate 1000000.00
+2026-02-01 assign groceries 100.00
 2026-02-05 spend groceries 20.00
 `);
   assert.deepEqual(result.unsupported, []);

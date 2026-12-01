@@ -40,9 +40,20 @@ test("money verbs are subject-first", () => {
   assert.equal(positionalValue(spend, "envelope"), "groceries");
   assert.equal(positionalValue(spend, "amount"), "42.18");
 
-  const allocate = record("2026-09-01 allocate groceries 100.00");
-  assert.equal(positionalValue(allocate, "envelope"), "groceries");
-  assert.equal(positionalValue(allocate, "amount"), "100.00");
+  const assign = record("2026-09-01 assign groceries 100.00");
+  assert.deepEqual(errors(assign), []);
+  assert.equal(positionalValue(assign, "envelope"), "groceries");
+  assert.equal(positionalValue(assign, "amount"), "100.00");
+
+  // The budget-boundary verbs take an amount and no envelope.
+  const allocate = record("2026-09-01 allocate 2500.00");
+  assert.deepEqual(errors(allocate), []);
+  assert.equal(positionalValue(allocate, "amount"), "2500.00");
+  assert.equal(positionalValue(allocate, "envelope"), "");
+
+  const deallocate = record("2026-09-30 deallocate 250.00");
+  assert.deepEqual(errors(deallocate), []);
+  assert.equal(positionalValue(deallocate, "amount"), "250.00");
 
   const move = record("2026-09-08 move groceries entertainment 10.00");
   assert.deepEqual(errors(move), []);
@@ -54,6 +65,25 @@ test("money verbs are subject-first", () => {
   assert.deepEqual(errors(balance), []);
   assert.equal(positionalValue(balance, "envelope"), "entertainment");
   assert.equal(positionalValue(balance, "amount"), "-50.00");
+
+  // `unassigned` addresses the pool in an assertion.
+  const pool = record("2026-09-30 balance unassigned 550.00");
+  assert.deepEqual(errors(pool), []);
+  assert.equal(positionalValue(pool, "envelope"), "unassigned");
+});
+
+test("the pool word is reserved, and only in assertions", () => {
+  assert.deepEqual(errors(record("2026-09-30 balance unassigned 0.00")), []);
+  for (const line of [
+    "2026-01-01 envelope unassigned",
+    "2026-09-01 assign unassigned 100.00",
+    "2026-09-01 spend unassigned 10.00",
+    "2026-09-01 unassign unassigned 10.00",
+    "2026-09-01 move unassigned groceries 10.00",
+    "2026-09-30 close envelope unassigned",
+  ]) {
+    assert.ok(errors(record(line)).length > 0, line);
+  }
 });
 
 test("the old amount-first order is now invalid", () => {
@@ -79,7 +109,10 @@ test("round-trips untouched lines byte-for-byte", () => {
     "!options currency=USD",
     '!meta accounts.mastercard.icon="credit-card"',
     "2026-09-01 envelope groceries budget=500.00",
-    "2026-09-01 allocate groceries 500.00",
+    "2026-09-01 allocate 2500.00",
+    "2026-09-01 assign groceries 500.00",
+    "2026-09-30 unassign groceries 25.00",
+    "2026-09-30 deallocate 25.00",
     "2026-09-03 spend groceries 42.18 account=mastercard merchant=Target",
     '2026-09-03 spend groceries 42.18 merchant="Whole Foods Market" note="a \\"quote\\""',
     "2026-09-08 move groceries dining 50.00",
@@ -418,7 +451,7 @@ test("conflicting file metadata is invalid, not last-wins", () => {
 
 test("handles CRLF input and missing trailing newline", () => {
   const doc = parseDocument(
-    "2026-01-01 envelope groceries\r\n2026-01-02 allocate groceries 5.00",
+    "2026-01-01 envelope groceries\r\n2026-01-02 assign groceries 5.00",
   );
   assert.equal(doc.nodes.length, 2);
   assert.equal(doc.nodes[0].verb, "envelope");

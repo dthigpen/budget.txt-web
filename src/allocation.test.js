@@ -1,187 +1,129 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  buildAllocationLines,
-  fillToTargets,
+  buildDistribution,
+  fillToBudgets,
   splitEvenly,
   totalOf,
 } from "./allocation.js";
 
 const build = (entries, extra = {}) =>
-  buildAllocationLines({
+  buildDistribution({
     date: "2026-11-01",
+    allocateMinor: totalOf(entries),
     precision: 2,
     entries,
     ...extra,
   });
 
-test("builds one canonical allocate line per envelope", () => {
+test("a distribution is one allocate plus one assign per envelope", () => {
   assert.deepEqual(
     build([
       { envelope: "groceries", minor: 75000 },
       { envelope: "rent", minor: 165000 },
     ]),
     [
-      "2026-11-01 allocate groceries 750.00",
-      "2026-11-01 allocate rent 1650.00",
+      "2026-11-01 allocate 2400.00",
+      "2026-11-01 assign groceries 750.00",
+      "2026-11-01 assign rent 1650.00",
     ],
   );
 });
 
-test("omits zero and negative entries", () => {
-  assert.deepEqual(
-    build([
-      { envelope: "groceries", minor: 0 },
-      { envelope: "dining", minor: -100 },
-      { envelope: "rent", minor: 1 },
-    ]),
-    ["2026-11-01 allocate rent 0.01"],
-  );
-  assert.deepEqual(build([]), []);
-  assert.deepEqual(build([{ envelope: "", minor: 100 }]), []);
-  assert.deepEqual(build([{ envelope: "rent", minor: Number.NaN }]), []);
-});
-
-test("a note rides on the record when there is one allocation", () => {
-  assert.deepEqual(
-    build([{ envelope: "groceries", minor: 10000 }], {
-      note: "  November funding  ",
-    }),
-    ['2026-11-01 allocate groceries 100.00 note="November funding"'],
-  );
-});
-
-test("a note becomes a standalone record when there are several", () => {
+test("a note rides on the allocation, not on every assignment", () => {
   assert.deepEqual(
     build(
       [
         { envelope: "groceries", minor: 10000 },
         { envelope: "dining", minor: 20000 },
       ],
-      { note: "November funding" },
+      { note: "  November funding  " },
     ),
     [
-      "2026-11-01 allocate groceries 100.00",
-      "2026-11-01 allocate dining 200.00",
-      "2026-11-01 note November funding",
+      '2026-11-01 allocate 300.00 note="November funding"',
+      "2026-11-01 assign groceries 100.00",
+      "2026-11-01 assign dining 200.00",
     ],
   );
 });
 
-test("an empty note is not written", () => {
-  assert.deepEqual(build([{ envelope: "rent", minor: 100 }], { note: "   " }), [
-    "2026-11-01 allocate rent 1.00",
-  ]);
+test("assignments can come from money already in the pool", () => {
+  assert.deepEqual(
+    buildDistribution({
+      date: "2026-11-15",
+      allocateMinor: 0,
+      precision: 2,
+      entries: [{ envelope: "vacation", minor: 50000 }],
+    }),
+    ["2026-11-15 assign vacation 500.00"],
+  );
+});
+
+test("omits zero and negative entries, and empty allocations", () => {
+  assert.deepEqual(
+    build([
+      { envelope: "groceries", minor: 0 },
+      { envelope: "dining", minor: -100 },
+      { envelope: "rent", minor: 1 },
+    ]),
+    ["2026-11-01 allocate 0.01", "2026-11-01 assign rent 0.01"],
+  );
+  // Unusable entries are dropped; an explicit allocation on its own is still
+  // valid, because money may sit in the pool unassigned.
+  assert.deepEqual(build([]), []);
+  assert.deepEqual(
+    buildDistribution({
+      date: "2026-11-01",
+      allocateMinor: 0,
+      precision: 2,
+      entries: [{ envelope: "", minor: 100 }],
+    }),
+    [],
+  );
+  assert.deepEqual(
+    buildDistribution({
+      date: "2026-11-01",
+      allocateMinor: 0,
+      precision: 2,
+      entries: [{ envelope: "rent", minor: Number.NaN }],
+    }),
+    [],
+  );
 });
 
 test("respects the currency's precision", () => {
-  const lines = buildAllocationLines({
-    date: "2026-11-01",
-    precision: 0,
-    entries: [{ envelope: "rent", minor: 165000 }],
-  });
-  assert.deepEqual(lines, ["2026-11-01 allocate rent 165000"]);
+  assert.deepEqual(
+    buildDistribution({
+      date: "2026-11-01",
+      allocateMinor: 165000,
+      precision: 0,
+      entries: [{ envelope: "rent", minor: 165000 }],
+    }),
+    ["2026-11-01 allocate 165000", "2026-11-01 assign rent 165000"],
+  );
 });
 
-test("fills the gap to each monthly target", () => {
+test("fills each envelope up to its budget from what it holds", () => {
   assert.deepEqual(
-    fillToTargets([
-      { name: "groceries", budget: 75000, allocated: 25000 },
-      { name: "rent", budget: 165000, allocated: 165000 },
-      { name: "fun", budget: null, allocated: 0 },
-      { name: "savings", budget: 40000, allocated: 50000 },
+    fillToBudgets([
+      // A spending budget short of its plan.
+      { name: "groceries", budget: 75000, available: 25000 },
+      // Already at its budget.
+      { name: "rent", budget: 165000, available: 165000 },
+      // No budget at all: nothing to fill.
+      { name: "fun", budget: null, available: 0 },
+      // A fund: the same rule, against its target.
+      { name: "savings", budget: 200000, available: 80000 },
+      // Over-funded contributes nothing.
+      { name: "holiday", budget: 50000, available: 60000 },
     ]),
     [
       { envelope: "groceries", minor: 50000 },
       { envelope: "rent", minor: 0 },
       { envelope: "fun", minor: 0 },
-      { envelope: "savings", minor: 0 },
-    ],
-  );
-});
-
-test("a fund is filled from its balance, not from the window", () => {
-  assert.deepEqual(
-    fillToTargets([
-      // Spending target: filled from what this window allocated.
-      { name: "groceries", budget: 65000, allocated: 25000, available: 90000 },
-      // Fund: filled from the balance it already holds.
-      {
-        name: "insurance",
-        budget: 145000,
-        allocated: 20000,
-        available: 90000,
-        accumulates: true,
-      },
-      // Fund already at or past its target contributes nothing.
-      {
-        name: "holiday",
-        budget: 50000,
-        allocated: 0,
-        available: 50000,
-        accumulates: true,
-      },
-    ]),
-    [
-      { envelope: "groceries", minor: 40000 },
-      { envelope: "insurance", minor: 55000 },
+      { envelope: "savings", minor: 120000 },
       { envelope: "holiday", minor: 0 },
     ],
-  );
-});
-
-test("a spending budget is funded for the window, once", () => {
-  // The gap is against the money made available this window: what carried in
-  // plus what was allocated. Spending does not trigger a top-up, and leftovers
-  // reduce what is needed now.
-  assert.deepEqual(
-    fillToTargets([
-      { name: "empty", budget: 25000, carriedIn: 0, allocated: 0, spent: 0 },
-      {
-        name: "leftover",
-        budget: 25000,
-        carriedIn: 4000,
-        allocated: 0,
-        spent: 0,
-      },
-      {
-        name: "already-funded",
-        budget: 25000,
-        carriedIn: 4000,
-        allocated: 21000,
-        spent: 6000,
-      },
-      {
-        name: "overspent-last-window",
-        budget: 25000,
-        carriedIn: -2000,
-        allocated: 0,
-        spent: 0,
-      },
-    ]),
-    [
-      { envelope: "empty", minor: 25000 },
-      { envelope: "leftover", minor: 21000 },
-      { envelope: "already-funded", minor: 0 },
-      { envelope: "overspent-last-window", minor: 27000 },
-    ],
-  );
-});
-
-test("a fund's gap is its balance, so spending from it asks for more", () => {
-  assert.deepEqual(
-    fillToTargets([
-      {
-        name: "car-repairs",
-        budget: 90000,
-        carriedIn: 80000,
-        allocated: 0,
-        available: 70500,
-        spent: 9500,
-        accumulates: true,
-      },
-    ]),
-    [{ envelope: "car-repairs", minor: 19500 }],
   );
 });
 

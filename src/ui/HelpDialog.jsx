@@ -28,10 +28,12 @@ export function HelpDialog() {
           <p>
             Everything you see is derived from one text file. Money verbs are
             subject-first and the amount comes last, so a spend reads{" "}
-            <code>2026-09-03 spend groceries 42.18 account=visa</code>.
-            Envelopes hold an <em>available balance</em> (money assigned and not
-            yet spent) and a <em>budget</em> (the plan). Neither changes the
-            other.
+            <code>2026-09-03 spend groceries 42.18 account=visa</code>. Money
+            enters the budget with <code>allocate</code>, waits in an{" "}
+            <em>unassigned pool</em>, and reaches an envelope with{" "}
+            <code>assign</code>. Envelopes hold an <em>available balance</em>{" "}
+            (money assigned and not yet spent) and a <em>budget</em> (the plan).
+            Neither changes the other.
           </p>
         </section>
 
@@ -77,6 +79,16 @@ deallocate travel 20       take money out of the budget`}</code>
               is kept byte-for-byte and never evaluated. Because balances are
               cumulative, every figure from that record's date onward is marked{" "}
               <em>incomplete</em> instead of being presented as authoritative.
+            </li>
+            <li>
+              <strong>The pool is real money, and never negative.</strong>{" "}
+              <code>allocate</code> brings money into the budget,{" "}
+              <code>assign</code> gives it a purpose, <code>unassign</code>{" "}
+              returns it to the pool, and <code>deallocate</code> takes it out
+              of the budget again. Assigning or deallocating more than the pool
+              holds is rejected, and a move or unassignment may not overdraw its
+              source — but spending still may, because overspending is a fact
+              worth recording. The pool does not have to reach zero.
             </li>
             <li>
               <strong>No period is invented.</strong> The file records when an

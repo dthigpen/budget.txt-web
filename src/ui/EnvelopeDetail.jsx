@@ -9,6 +9,8 @@ import {
   Money,
   Progress,
   Sparkline,
+  amountDirection,
+  amountSign,
   displayName,
   toneFor,
 } from "./bits.jsx";
@@ -86,7 +88,7 @@ export function EnvelopeDetail({ payload }) {
             onClick={() =>
               (dialog.value = {
                 type: "transaction",
-                verb: "allocate",
+                verb: "assign",
                 envelope: envelope.name,
               })
             }
@@ -265,7 +267,7 @@ export function EnvelopeDetail({ payload }) {
               <dt>Allocated</dt>
               <dd>
                 <Money
-                  minor={row?.allocated ?? 0}
+                  minor={row?.assigned ?? 0}
                   precision={model.precision}
                   currency={model.fileCurrency}
                 />
@@ -295,7 +297,7 @@ export function EnvelopeDetail({ payload }) {
               <dt>Deallocated</dt>
               <dd>
                 <Money
-                  minor={row?.deallocated ?? 0}
+                  minor={row?.unassigned ?? 0}
                   precision={model.precision}
                   currency={model.fileCurrency}
                 />
@@ -380,12 +382,8 @@ export function EnvelopeDetail({ payload }) {
                     {event.merchant || event.note || ""}
                   </span>
                 )}
-                <span
-                  class={`activity-amount ${event.verb === "spend" || event.verb === "deallocate" ? "is-out" : "is-in"}`}
-                >
-                  {event.verb === "spend" || event.verb === "deallocate"
-                    ? "−"
-                    : "+"}
+                <span class={`activity-amount ${amountDirection(event.verb)}`}>
+                  {amountSign(event.verb)}
                   <Money
                     minor={event.amount}
                     precision={event.precision}

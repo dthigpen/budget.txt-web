@@ -32,9 +32,9 @@ conflict review — but the product is budgeting, not task management.
 
 ### Envelopes (home)
 
-- Summary band: total available (with an overspent count when there is one), spend
-  in the shown window against spending budgets, allocated in that window, and
-  either the funds total or the budget coverage.
+- Summary band: the unassigned pool, total available (with an overspent count when
+  there is one), spend in the shown window against spending budgets, and either
+  the funds total or the budget coverage.
 - Month switcher; the report is historical, so closed envelopes that were active
   in the month still show their flows.
 - One card per active envelope, in definition order: available balance, its budget,
@@ -49,19 +49,45 @@ conflict review — but the product is budgeting, not task management.
   that envelope), and the totals and date label are marked incomplete rather than
   silently trusted.
 
+### The unallocated pool
+
+Money has two steps before it can be spent: `allocate AMOUNT` brings it into an
+**unassigned pool**, and `assign ENVELOPE AMOUNT` gives it a purpose. `unassign`
+returns assigned money to the pool, and `deallocate AMOUNT` takes money out of the
+budget again, mirroring `allocate`. The pool is a budget-level balance, not an
+account and not an envelope.
+
+The pool is the answer to "how much is left to assign?" without modelling income:
+allocation is deliberately source-agnostic, so the file never has to know where
+the money came from. It is not required to be zero, and the app does not nag about
+it — it leads the summary band as **Unassigned**, with what was brought in this
+window as its detail.
+
+The pool must not go negative: assigning or deallocating more than it holds is
+rejected. `move` and `unassign` may not overdraw their source either. Spending is
+the one exception — an envelope may be overspent, because that is a fact worth
+recording. Rejected records are reported and _not applied_, so a file always
+satisfies the budget identity:
+
+```
+pool + sum of envelope balances = allocate - deallocate - spend
+```
+
+which the model exposes as `identity` and the tests assert.
+
 ### Add money
 
-The one recurring task is funding envelopes. Rather than N trips through
-the transaction editor, the Envelopes screen's "Add money" opens a distribution
-sheet: one row per active envelope showing its budget, what the shown window
-already has, and its available balance, with an amount field per row and two
-shortcuts (`Fill to targets`, `Split evenly` from a total). Saving writes one
-ordinary `allocate` record per non-zero amount — all dated the same day and all
-in one undoable edit — plus a standalone `note` when several allocations share an
-explanation, instead of repeating the note on every line. A fund is filled from
-its balance and a spending budget from what the window already has, and the rows
-show funding progress rather than spending progress, so a full bar reads as
-success.
+The one recurring task is funding envelopes. Rather than N trips through the
+transaction editor, the Envelopes screen's "Add money" opens a distribution sheet:
+an amount to bring into the budget, then one row per active envelope showing its
+budget, what it already holds, and its available balance, with an amount field per
+row and two shortcuts (`Fill all`, `Split evenly`). Saving writes one `allocate`
+for the amount and one `assign` per non-zero envelope, all dated the same day and
+all in one undoable edit, with the note on the allocation. Filling uses one rule
+for both kinds of budget — what the envelope holds, against what it is for — and
+the rows show funding progress rather than spending progress, so a full bar reads
+as success. Assigning more than the pool will hold is refused before anything is
+written.
 
 ### Periods and envelope kinds
 
@@ -72,7 +98,8 @@ used. Nothing in the file says a budget is monthly, and the UI never claims it.
 
 A spending budget is judged as _spend_ against it in the window being shown, and a
 fund as the _balance_ against it; that framing is the only thing `accumulates`
-changes about a budget. A budget is never money: only `allocate` moves money.
+changes about a budget. A budget is never money: only `assign` puts money into an
+envelope, and only `allocate` brings it into the budget.
 
 What the file can say is that a budget is a fund (`accumulates=true`): money builds
 up rather than being spent down, so the comparison is against the available balance
@@ -88,8 +115,9 @@ over until it is moved or spent.
 
 Vocabulary, kept deliberately small: **budget** is the amount (`budget=`),
 **available** is what is in the envelope now, **spending budget** is one compared
-against a window, **fund** is one whose budget accumulates, **allocate** puts money
-in, and **window** is what the tool is looking at. "Target", "goal", "stock" and
+against a window, **fund** is one whose budget accumulates, **unassigned** is the
+pool, **allocate** brings money into the budget, **assign** puts it in an
+envelope, and **window** is what the tool is looking at. "Target", "goal", "stock" and
 "flow" are not format words.
 
 A reserved period (`period=week`) is preserved, reported as a warning in the File
@@ -131,8 +159,9 @@ The primary interaction: one input, parsed leniently.
 
 - The file's order is subject-first (`groceries 42.18`) and that is what gets
   written, but either order is accepted because "amount then category" is a common
-  habit. `+amount` allocates; `move`, `allocate`, `deallocate`, `spend` may lead; a
-  leading date back-dates.
+  habit. `+amount` assigns when an envelope follows and allocates when nothing
+  does; `assign`, `spend`, `move`, `unassign`, `allocate` and `deallocate` may
+  lead; a leading date back-dates.
 - `@account` and `key=value` set keyword arguments; trailing bare words become
   the note. Unknown keywords are preserved as they were typed.
 - Envelope resolution: exact, case-insensitive, unique prefix, multi-word
@@ -180,9 +209,11 @@ deletion, so the history still shows when a budget stopped applying.
 ### Closing envelopes
 
 The format requires a zero balance at close. Closing therefore offers to
-`deallocate` the remainder, explains the two-line result, and explains that a
-later definition starts a new lifetime without inherited properties. A negative
-envelope cannot be closed until it is covered — matching the spec.
+`unassign` the remainder back to the pool — the money stays in the budget and can
+be assigned elsewhere, rather than being pushed out of it — explains the two-line
+result, and explains that a later definition starts a new lifetime without
+inherited properties. A negative envelope cannot be closed until it is covered —
+matching the spec.
 
 ### Activity
 
@@ -232,10 +263,18 @@ than felt as arbitrary.
 
 Implemented from the specification (which was revised alongside this app):
 
-- **Subject-first money verbs.** `allocate ENVELOPE AMOUNT`,
-  `spend ENVELOPE AMOUNT`, `deallocate ENVELOPE AMOUNT`,
-  `move FROM TO AMOUNT`, `balance ENVELOPE AMOUNT`. `close envelope NAME`
-  keeps its explicit entity type. `deallocate` is the mirror of `allocate`.
+- **Money enters the budget, then reaches an envelope.** `allocate AMOUNT` and
+  `deallocate AMOUNT` act on the budget boundary with no envelope; `assign
+ENVELOPE AMOUNT` and `unassign ENVELOPE AMOUNT` move money between the pool and
+  an envelope; `spend ENVELOPE AMOUNT` and `move FROM TO AMOUNT` act on envelopes
+  only. The pool may not go negative, and neither may a move's or unassignment's
+  source; spending may overspend. `balance ENVELOPE AMOUNT` and `balance
+unassigned AMOUNT` assert either kind of balance. `close envelope NAME` keeps
+  its explicit entity type.
+- **Same-date records are a set.** Within a date a balance's inflows are applied
+  before its outflows are checked, so line order never changes validity and the
+  canonical payday record (`allocate` then `assign`, one date) is valid in any
+  order.
 - **`!options`** (`version`, `currency`, `strict-keys`, repeated `allow`) and
   **`!meta`** are file-level and apply regardless of position. Versions are
   strictly `MAJOR.MINOR`, absent means `1.0`, and a different well-formed
@@ -290,8 +329,8 @@ Implemented from the specification (which was revised alongside this app):
   first, then ascending dates for newly generated files. Records that were not
   edited are never re-emitted.
 
-Deliberately not implemented, to keep the format small: comment syntax, income /
-ready-to-assign, record identifiers, temporal periods, account definitions and
+Deliberately not implemented, to keep the format small: comment syntax, income and
+source tracking, record identifiers, temporal periods, account definitions and
 reconciliation. See `FORMAT-NOTES.md`.
 
 ## Technical approach

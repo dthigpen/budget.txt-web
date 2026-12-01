@@ -50,7 +50,7 @@ npm run dev:server   # mock Plain File Server on :8787, login demo / demo
 | Screen               | What it is for                                                                                                                                                                                                                               |
 | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Envelopes**        | The home screen: totals for the shown window, then one card per envelope with its available balance, its budget, and how much of it is used. Click a card for history, a trend line, and its definitions.                                    |
-| **Add money**        | The funding ritual: one row per envelope with its budget, what is already funded and what is available; "Fill all", "Split evenly", then one `allocate` record per envelope in a single undoable step.                                       |
+| **Add money**        | The funding ritual: an amount to bring into the budget, then one row per envelope with its budget and what it already holds; "Fill all", "Split evenly", then one `allocate` plus one `assign` per envelope, in a single undoable step.      |
 | **Quick entry**      | A single bar under the totals. Type an envelope and an amount (either order works); add `@account`, `key=value`, or trailing words as a note. Tab completes envelope names.                                                                  |
 | **Activity**         | Everything that moved money _and_ every standalone note, newest first, grouped by day, with envelope/account/period filters and search. Click a row to edit it; delete with undo. "Add note" records dated prose — the format's `note` verb. |
 | **File**             | The raw text, with validation on the side. Click an issue to jump to its line. This is the honest escape hatch: no feature is locked away from the file.                                                                                     |
@@ -64,13 +64,16 @@ that. Typing is allowed either way round, because "amount then category" is a
 common habit:
 
 ```text
++2500                            bring 2500 into the budget (allocate)
++2500 note=paycheck              …with a note
+groceries +500                   assign 500 from the pool to groceries
 groceries 42.18                  spend 42.18 from groceries
 42.18 groceries                  the same record, amount-first
 dining 12.50 @visa lunch         …with account=visa and note="lunch"
-groceries +500                   allocate 500 to groceries
+unassign groceries 50            return 50 to the pool
+deallocate 250                   take 250 out of the budget
 groceries dining 50              move 50 between envelopes
 move groceries to dining 50      the same move, spelled out
-deallocate travel 20             take money out of the budget
 2026-08-31 coffee 9.00           back-date a record
 spend dining 12.50 merchant="Corner Cafe" note="lunch"
 ```
@@ -91,6 +94,13 @@ the format forbids it.
 
 ## Format rules the app enforces
 
+- **Money enters the budget before it reaches an envelope.** `allocate` brings it
+  into an **unassigned pool**, `assign` gives it a purpose, `unassign` returns it
+  to the pool, and `deallocate` takes it out of the budget again. The pool must
+  not go negative: assigning or deallocating more than it holds is rejected, as is
+  moving or unassigning more than an envelope holds. Spending is the exception —
+  an envelope may be overspent, because that is a fact worth recording. The pool
+  does not have to reach zero.
 - **No period or envelope type is invented.** The file records when an envelope
   was opened and closed, what moved, and a budget amount — it does not say whether
   that budget is monthly, yearly or a one-off, and it does not say whether an

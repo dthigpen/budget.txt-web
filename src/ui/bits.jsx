@@ -20,6 +20,24 @@ export function toneFor(name) {
   return TONES[hash % TONES.length];
 }
 
+/**
+ * Direction of a record's amount, relative to the envelope it names (or to the
+ * budget for the boundary verbs): an assignment is money in, an unassignment or
+ * a spend is money out, and a move is internal.
+ */
+export function amountDirection(verb) {
+  if (verb === "spend" || verb === "unassign" || verb === "deallocate") {
+    return "is-out";
+  }
+  if (verb === "move") return "is-move";
+  return "is-in";
+}
+
+export function amountSign(verb) {
+  if (verb === "move") return "";
+  return amountDirection(verb) === "is-out" ? "−" : "+";
+}
+
 export function Money({
   minor,
   precision = 2,

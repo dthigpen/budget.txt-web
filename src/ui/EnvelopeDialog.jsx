@@ -35,7 +35,7 @@ export function EnvelopeDialog({ payload }) {
   );
   const [error, setError] = useState("");
   const [closeStep, setCloseStep] = useState(false);
-  const [deallocateRemaining, setDeallocateRemaining] = useState(true);
+  const [returnRemainder, setReturnRemainder] = useState(true);
 
   const isNew = !editing;
 
@@ -155,7 +155,7 @@ export function EnvelopeDialog({ payload }) {
           serializeNode(
             createRecord({
               date: model.today,
-              verb: "allocate",
+              verb: "assign",
               values: {
                 amount: formatAmount(parsedAllocation.minor, model.precision),
                 envelope: targetName,
@@ -201,7 +201,7 @@ export function EnvelopeDialog({ payload }) {
               class="button button-danger"
               onClick={() => {
                 closeEnvelope(editing.name, {
-                  deallocateRemaining: deallocateRemaining && remaining > 0,
+                  returnRemainder: returnRemainder && remaining > 0,
                 });
                 announce(`${displayName(editing.name)} closed.`, {
                   kind: "info",
@@ -224,9 +224,9 @@ export function EnvelopeDialog({ payload }) {
           <label class="toggle">
             <input
               type="checkbox"
-              checked={deallocateRemaining}
+              checked={returnRemainder}
               onChange={(event) =>
-                setDeallocateRemaining(event.currentTarget.checked)
+                setReturnRemainder(event.currentTarget.checked)
               }
             />
             <span>
@@ -236,7 +236,7 @@ export function EnvelopeDialog({ payload }) {
                 precision={model.precision}
                 currency={model.fileCurrency}
               />{" "}
-              to outside the budget (deallocate it)
+              to the unassigned pool (unassign it)
             </span>
           </label>
         ) : remaining < 0 ? (
