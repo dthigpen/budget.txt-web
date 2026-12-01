@@ -131,7 +131,7 @@ the format forbids it.
   (`2026-11-01 envelope groceries budget=none`); a quoted `"none"` is literal
   text.
 - Versions are `MAJOR.MINOR`. A file declaring a different version is still read
-  with 1.0 rules, but every derived figure is marked incomplete.
+  with 0.1 rules, but every derived figure is marked incomplete.
 - **Unknown verbs are unsupported, not invalid.** The line is reported, kept
   byte-for-byte and never evaluated; because balances are cumulative, every
   figure from that record's date onward is marked incomplete rather than
@@ -143,7 +143,7 @@ the format forbids it.
 
 - Documents live in `localStorage` under `budget-txt-web.documents`, keyed by
   `local:<name>.txt` or `server:<base>:<path>`.
-- Files the app creates start with `!options version=1.0` and gain the
+- Files the app creates start with `!options version=0.1` and gain the
   declaration if an option is written into a file that lacks it. Because a
   browser-only file is the one place data can vanish silently, the app reminds
   you once to export a local file that has grown real content, and shows a

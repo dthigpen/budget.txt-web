@@ -138,7 +138,7 @@ export const VERBS = {
 
 export const CORE_VERB_NAMES = Object.keys(VERBS);
 export const DECLARATIONS = ["!options", "!meta"];
-export const FORMAT_VERSION = "1.0";
+export const FORMAT_VERSION = "0.1";
 export const VERSION_PATTERN = /^\d+\.\d+$/;
 
 const KEY = /^[A-Za-z][A-Za-z0-9_.-]*$/;

@@ -146,7 +146,7 @@ export function sortRecords(text) {
 }
 
 /** Inserts `!options` lines a document is missing (used by the setup flow). */
-export function ensureHeader(text, { currency = "", version = "1.0" } = {}) {
+export function ensureHeader(text, { currency = "", version = "" } = {}) {
   const lines = splitLines(text);
   const hasVersion = lines.some(
     (line) => /^\s*!options\b/.test(line) && /\bversion=/.test(line),

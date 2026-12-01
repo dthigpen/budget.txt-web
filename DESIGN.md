@@ -246,7 +246,7 @@ than felt as arbitrary.
 
 - Local files: create, rename, delete, import, export. Each is an independent
   document; the per-file state (queue, ETags, history) is keyed by logical name.
-- Files the app creates start with `!options version=1.0`, and writing any option
+- Files the app creates start with `!options version=0.1`, and writing any option
   adds the version declaration if it is missing, so files this app generates say
   which grammar they are written in. Imported files are never rewritten.
 - A browser-only file is the one place where data can be lost without anyone
@@ -277,7 +277,7 @@ unassigned AMOUNT` assert either kind of balance. `close envelope NAME` keeps
   order.
 - **`!options`** (`version`, `currency`, `strict-keys`, repeated `allow`) and
   **`!meta`** are file-level and apply regardless of position. Versions are
-  strictly `MAJOR.MINOR`, absent means `1.0`, and a different well-formed
+  strictly `MAJOR.MINOR`, absent means `0.1`, and a different well-formed
   version is _unsupported_ rather than invalid. Identical duplicate singletons
   are harmless; conflicting ones are errors, never last-wins.
 - **One currency per file**, declared with `!options currency=…`. Budgets, money

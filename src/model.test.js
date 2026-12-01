@@ -10,7 +10,7 @@ import {
   propsAt,
 } from "./model.js";
 
-const header = "!options version=1.0\n!options currency=USD\n";
+const header = "!options version=0.1\n!options currency=USD\n";
 
 function model(text, options = {}) {
   return evaluate(parseDocument(text), {
@@ -508,14 +508,14 @@ test("daily balances follow the running total", () => {
 });
 
 test("strict-keys files reject undeclared keywords but accept allow", () => {
-  const strict = model(`!options version=1.0
+  const strict = model(`!options version=0.1
 !options currency=USD
 !options strict-keys=true
 2026-01-01 envelope groceries category=food
 `);
   assert.ok(strict.errors.some((error) => error.code === "strict-key"));
 
-  const allowed = model(`!options version=1.0
+  const allowed = model(`!options version=0.1
 !options currency=USD
 !options strict-keys=true
 !options allow=envelope.category
@@ -710,8 +710,34 @@ test("a version this tool does not implement marks results incomplete", () => {
   );
   assert.equal(result.incompleteFrom, "");
   assert.equal(result.totals.incomplete, true);
-  // Records still evaluate under 1.0 rules so the file is readable.
+  // Records still evaluate under the current rules so the file is readable.
   assert.equal(available(result, "groceries"), 1000);
+});
+
+test("a file from an earlier draft is detected by its version", () => {
+  // Pre-1.0 drafts declared 1.0 with a different verb grammar. The version
+  // alone is enough to flag the file, before any line is read.
+  const result = model(`!options version=1.0
+!options currency=USD
+2026-01-01 envelope groceries
+2026-02-01 allocate 1000000.00
+2026-02-01 assign groceries 10.00
+`);
+  const version = result.unsupported.find(
+    (entry) => entry.code === "version-unsupported",
+  );
+  assert.ok(version);
+  assert.match(version.message, /1\.0/);
+  assert.equal(result.totals.incomplete, true);
+
+  // A file with no version at all is the current version, and complete.
+  const current = model(`!options currency=USD
+2026-01-01 envelope groceries
+2026-02-01 allocate 1000000.00
+2026-02-01 assign groceries 10.00
+`);
+  assert.deepEqual(current.unsupported, []);
+  assert.equal(current.totals.incomplete, false);
 });
 
 test("standalone notes are exposed for the activity stream", () => {

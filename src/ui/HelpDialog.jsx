@@ -1,3 +1,4 @@
+import { FORMAT_VERSION } from "../budgetTxt.js";
 import { dialog } from "../store.js";
 import { Modal } from "./bits.jsx";
 
@@ -164,8 +165,11 @@ deallocate travel 20       take money out of the budget`}</code>
             >
               github.com/dthigpen/budget.txt
             </a>
-            . The File view shows the document itself, with validation on the
-            side — no feature is locked away from the text.
+            . This app implements format version <code>{FORMAT_VERSION}</code>,
+            which is pre-1.0: a file that declares another version is reported
+            as unsupported rather than guessed at. The File view shows the
+            document itself, with validation on the side — no feature is locked
+            away from the text.
           </p>
         </section>
       </div>

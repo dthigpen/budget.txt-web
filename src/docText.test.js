@@ -68,11 +68,11 @@ test("applies a batch of edits by original line index", () => {
   const result = applyEdits(doc, [
     { index: 2, remove: true },
     { index: 1, remove: true },
-    { insertAt: 0, text: "!options version=1.0" },
+    { insertAt: 0, text: "!options version=0.1" },
     { index: 4, text: "2026-09-03 spend 41.00 groceries account=visa" },
   ]);
   assert.deepEqual(splitLines(result), [
-    "!options version=1.0",
+    "!options version=0.1",
     "!options currency=USD",
     "2026-09-01 allocate 500 groceries",
     "2026-09-03 spend 41.00 groceries account=visa",
@@ -100,9 +100,17 @@ test("sorts dated records stably and keeps declarations first", () => {
 test("normalizes trailing blank lines and adds missing options", () => {
   assert.equal(normalizeDocument("a\n\n\n"), "a\n");
   assert.equal(
-    ensureHeader("", { currency: "USD" }),
-    "!options version=1.0\n!options currency=USD\n",
+    ensureHeader("", { currency: "USD", version: "0.1" }),
+    "!options version=0.1\n!options currency=USD\n",
   );
-  const existing = "!options version=1.0\n!options currency=EUR\n";
-  assert.equal(ensureHeader(existing, { currency: "USD" }), existing);
+  const existing = "!options version=0.1\n!options currency=EUR\n";
+  assert.equal(
+    ensureHeader(existing, { currency: "USD", version: "0.1" }),
+    existing,
+  );
+  // The version is the caller's to supply; this module does not know it.
+  assert.equal(
+    ensureHeader("", { currency: "USD" }),
+    "!options currency=USD\n",
+  );
 });

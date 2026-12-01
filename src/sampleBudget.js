@@ -53,7 +53,7 @@ export function sampleBudget(today = todayISO()) {
   ];
 
   const lines = [
-    "!options version=1.0",
+    "!options version=0.1",
     "!options currency=USD",
     '!meta accounts.visa.icon="credit-card"',
     '!meta accounts.checking.icon="bank"',

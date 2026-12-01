@@ -63,13 +63,13 @@ const nonBlankLines = (text) =>
   text.split("\n").filter((line) => line.trim()).length;
 
 test("a new document declares the format version", () => {
-  assert.equal(newDocumentContent(), "!options version=1.0\n");
+  assert.equal(newDocumentContent(), "!options version=0.1\n");
 
   const storage = reset(fakeStorage());
   assert.equal(currentKey.value, FILE_KEY);
-  assert.equal(currentContent.value, "!options version=1.0\n");
+  assert.equal(currentContent.value, "!options version=0.1\n");
   assert.equal(
-    storage.map.get(STORAGE_KEYS.documents).includes("!options version=1.0"),
+    storage.map.get(STORAGE_KEYS.documents).includes("!options version=0.1"),
     true,
   );
 });
@@ -78,7 +78,7 @@ test("a newly created file starts with the version declaration", () => {
   reset();
   const key = createLocalFile("holiday");
   assert.equal(key, "local:holiday.txt");
-  assert.equal(documents.value[key], "!options version=1.0\n");
+  assert.equal(documents.value[key], "!options version=0.1\n");
   assert.equal(currentKey.value, key);
   assert.equal(nonBlankLines(currentContent.value), 1);
 });
@@ -88,7 +88,7 @@ test("setting an option keeps the file canonical", () => {
   setFileOption("currency", "USD");
   assert.equal(
     currentContent.value,
-    "!options version=1.0\n!options currency=USD\n",
+    "!options version=0.1\n!options currency=USD\n",
   );
 
   // Setting the version explicitly must not duplicate it.
@@ -108,7 +108,7 @@ test("a file with no version gains one when another option is written", () => {
   setFileOption("currency", "USD");
   assert.match(
     currentContent.value,
-    /^!options version=1\.0\n!options currency=USD\n/,
+    /^!options version=0\.1\n!options currency=USD\n/,
   );
   assert.match(currentContent.value, /envelope groceries/);
   assert.equal(storage.failWrites, false);
@@ -119,7 +119,7 @@ test("defineEnvelope writes exactly the changes it is given", () => {
   setContent(
     FILE_KEY,
     [
-      "!options version=1.0",
+      "!options version=0.1",
       "!options currency=USD",
       '2026-01-01 envelope groceries budget=500.00 note="Weekly" accumulates=true',
       "",
@@ -160,7 +160,7 @@ test("defineEnvelope writes a rename as one definition line", () => {
   setContent(
     FILE_KEY,
     [
-      "!options version=1.0",
+      "!options version=0.1",
       "!options currency=USD",
       "2026-01-01 envelope groceries budget=650.00",
       "2026-02-01 allocate 1000000.00",
@@ -193,7 +193,7 @@ test("former names resolve to the current name for quick entry", () => {
   setContent(
     FILE_KEY,
     [
-      "!options version=1.0",
+      "!options version=0.1",
       "!options currency=USD",
       "2026-01-01 envelope groceries",
       "2026-03-01 envelope food formerly=groceries",
@@ -214,7 +214,7 @@ test("distribute writes one allocate and one assign per envelope", () => {
   setContent(
     FILE_KEY,
     [
-      "!options version=1.0",
+      "!options version=0.1",
       "!options currency=USD",
       "2026-01-01 envelope groceries budget=650.00",
       "2026-01-01 envelope dining budget=180.00",
@@ -251,7 +251,7 @@ test("closing can return the remainder to the pool", () => {
   setContent(
     FILE_KEY,
     [
-      "!options version=1.0",
+      "!options version=0.1",
       "!options currency=USD",
       "2026-01-01 envelope vacation budget=500.00",
       "2026-01-01 allocate 1000000.00",
@@ -317,7 +317,7 @@ test("the export reminder appears once, for local files with real content", () =
     "a one-line file is not worth nagging about",
   );
 
-  const lines = ["!options version=1.0", "!options currency=USD"];
+  const lines = ["!options version=0.1", "!options currency=USD"];
   for (let index = 0; index < 25; index += 1) {
     lines.push(`2026-09-0${(index % 9) + 1} note filler ${index}`);
   }

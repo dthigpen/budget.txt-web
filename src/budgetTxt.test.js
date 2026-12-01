@@ -105,7 +105,7 @@ test("amounts follow the strict grammar in records", () => {
 
 test("round-trips untouched lines byte-for-byte", () => {
   const lines = [
-    "!options version=1.0",
+    "!options version=0.1",
     "!options currency=USD",
     '!meta accounts.mastercard.icon="credit-card"',
     "2026-09-01 envelope groceries budget=500.00",
@@ -390,7 +390,7 @@ test("creates and edits records through helpers", () => {
 
 test("parses documents and file declarations", () => {
   const text = [
-    "!options version=1.0",
+    "!options version=0.1",
     "!options currency=EUR",
     '!meta ui.theme="dark"',
     "",
@@ -401,21 +401,21 @@ test("parses documents and file declarations", () => {
   const doc = parseDocument(text);
   assert.equal(doc.nodes.length, 6);
   assert.equal(doc.nodes[3].kind, "blank");
-  assert.equal(doc.options.version, "1.0");
+  assert.equal(doc.options.version, "0.1");
   assert.equal(doc.options.currency, "EUR");
   assert.equal(doc.fileMeta.get("ui.theme").value, "dark");
   assert.deepEqual(doc.issues, []);
 });
 
 test("version and options rules", () => {
-  assert.equal(parseDocument("!options version=1.0").options.version, "1.0");
+  assert.equal(parseDocument("!options version=0.1").options.version, "0.1");
   assert.ok(
     parseDocument("!options version=1").issues.some(
       (entry) => entry.code === "options-version",
     ),
   );
   assert.ok(
-    parseDocument("!options version=v1.0").issues.some(
+    parseDocument("!options version=v0.1").issues.some(
       (entry) => entry.code === "options-version",
     ),
   );
